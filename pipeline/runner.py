@@ -56,7 +56,6 @@ def run_pipeline(
         "ranked": 0,
         "archived": 0,
         "subject_insights": 0,
-        "aggregated": 0,
         "errors": 0,
     }
 
@@ -156,15 +155,6 @@ def run_pipeline(
             except Exception as e:
                 print(f"⚠️ Subject Insights 阶段异常（跳过）: {e}")
 
-            # Stage 6: Aggregate Projects (only for production runs)
-            print(f"\n{'─' * 40}")
-            print("📊 Stage 6: Aggregate Projects")
-            print(f"{'─' * 40}")
-            from stages.aggregate_projects import run_aggregate_projects
-            from infra.time_utils import get_today_str
-            agg_stats = run_aggregate_projects(sb, get_today_str())
-            stats["aggregated"] = agg_stats.get("rows_written_today", 0)
-
         tracker.finish_run(stats)
 
     except Exception as e:
@@ -180,5 +170,5 @@ def run_pipeline(
           f"coarse={stats['coarse_survived']} enriched={stats['enriched']} "
           f"ranked={stats['ranked']} archived={stats['archived']} "
           f"subject_insights={stats['subject_insights']} "
-          f"aggregated={stats['aggregated']} errors={stats['errors']}")
+          f"errors={stats['errors']}")
     print(f"{'═' * 60}\n")
