@@ -1,0 +1,19 @@
+name: Archive and retire production project heatmap
+on:
+  push:
+    branches: [ops/archive-project-heatmap-20261130]
+permissions:
+  contents: read
+concurrency: retire-production-project-heatmap
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify private backup and empty the retired table
+        env:
+          AHA_DB_TARGET: ${{ vars.AHA_DB_TARGET }}
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
+        run: python3 ops/retire-heatmap.py
