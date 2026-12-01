@@ -1,6 +1,9 @@
 name: Run PROD
 
 on:
+  push:
+    branches: [ops/run-daily-20261201]
+    paths: ['.github/workflows/daily.yml']
   schedule:
     - cron: '0 18 * * *'  # 北京时间凌晨 2:00 (UTC+8)
   workflow_dispatch:
@@ -16,5 +19,5 @@ jobs:
     with:
       table_suffix: ""
       run_mode: "daily"
-      override_date: ${{ inputs.override_date }}
+      override_date: '2026-12-01'
     secrets: inherit
