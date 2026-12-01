@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import json
 from datetime import datetime, timezone
+import httpx
 from supabase import create_client, Client
 from dotenv import load_dotenv
 from .models import RawItem, ContentRecord
@@ -21,18 +22,17 @@ SUPABASE_REQUEST_TIMEOUT_S = 30
 
 
 def make_supabase_client() -> Client:
+    from supabase import ClientOptions
+
+    url = os.environ["SUPABASE_URL"]
+    key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+    # The Aliyun REST gateway periodically drains HTTP/2 connections.
+    http_client = httpx.Client(http2=False, timeout=SUPABASE_REQUEST_TIMEOUT_S, follow_redirects=True)
     try:
-        from supabase import ClientOptions
-    except ImportError:  # 测试里 supabase 模块是桩
-        ClientOptions = None
-    kwargs = {}
-    if ClientOptions is not None:
-        kwargs["options"] = ClientOptions(postgrest_client_timeout=SUPABASE_REQUEST_TIMEOUT_S)
-    return create_client(
-        os.environ["SUPABASE_URL"],
-        os.environ["SUPABASE_SERVICE_ROLE_KEY"],
-        **kwargs,
-    )
+        return create_client(url, key, options=ClientOptions(httpx_client=http_client))
+    except Exception:
+        http_client.close()
+        raise
 
 
 def get_supabase() -> Client:

@@ -12,11 +12,15 @@ from pipeline.config_loader import PipelineConfig
 from infra.time_utils import get_today_str
 
 
-def run_archive(sb: Client, config: PipelineConfig) -> dict:
-    today = datetime.date.fromisoformat(get_today_str())
+def run_archive(
+    sb: Client, config: PipelineConfig, *,
+    snapshot_date: datetime.date | None = None,
+    expected_item_count: int | None = None,
+) -> dict:
+    today = snapshot_date or datetime.date.fromisoformat(get_today_str())
     print(f"=== 归档数据生成 {today} ===")
 
-    daily = _generate_daily(sb, today)
+    daily = _generate_daily(sb, today, expected_item_count=expected_item_count)
     weekly = None
     monthly = None
 
@@ -29,10 +33,19 @@ def run_archive(sb: Client, config: PipelineConfig) -> dict:
     return {"daily": 1 if daily else 0, "weekly": 1 if weekly else 0, "monthly": 1 if monthly else 0}
 
 
-def _generate_daily(sb: Client, target: datetime.date) -> dict | None:
+def _generate_daily(sb: Client, target: datetime.date, *, expected_item_count: int | None = None) -> dict | None:
     target_str = str(target)
-    resp = sb.table('display_items').select('rank, processed_title, source_name, tags, aha_index, display_metrics').eq('snapshot_date', target_str).order('rank').execute()
+    resp = (
+        sb.table('display_items')
+        .select('rank, processed_title, source_name, tags, aha_index, display_metrics', count='exact')
+        .eq('snapshot_date', target_str).order('rank').execute()
+    )
     items = resp.data
+    if expected_item_count is not None and not (0 < expected_item_count == resp.count == len(items)):
+        raise ValueError(
+            f"{target_str} 排名与展示数据不一致或为空: ranked={expected_item_count}, "
+            f"display_items={resp.count}, fetched={len(items)}"
+        )
     if not items:
         print(f"[daily] {target_str} 无数据，跳过")
         return None
@@ -91,7 +104,9 @@ def _generate_daily(sb: Client, target: datetime.date) -> dict | None:
         'percentile_tier': percentile_tier,
         'sample_size_90d': sample_size,
     }
-    sb.table('daily_archives').upsert(row).execute()
+    saved = sb.table('daily_archives').upsert(row).select('snapshot_date,item_count').execute().data
+    if saved != [{'snapshot_date': target_str, 'item_count': len(items)}]:
+        raise RuntimeError(f"{target_str} daily_archives 未确认写入 {len(items)} 条内容")
     print(f"[daily] ✓ {target_str} | score={today_score} items={len(items)} | p90d={percentile_90d} tier={percentile_tier} sample={sample_size}")
     return row
 

@@ -24,7 +24,7 @@ def run_pipeline(
     table_suffix: str = "",
     scraper_name: str = "",
     override_date: str | None = None,
-):
+) -> bool:
     if override_date:
         from infra.time_utils import set_override_date
         set_override_date(override_date)
@@ -42,7 +42,7 @@ def run_pipeline(
         config.scrapers = [s for s in config.scrapers if s.name == scraper_name or s.scraper_type == scraper_name or s.slug == scraper_name]
         if not config.scrapers:
             print(f"❌ 找不到 scraper: {scraper_name}")
-            return
+            return False
 
     tracker = RunTracker(sb, run_type=mode, table_suffix=table_suffix)
     tracker.start_run(config.to_snapshot())
@@ -140,7 +140,9 @@ def run_pipeline(
             print("📦 Stage 5: Archive")
             print(f"{'─' * 40}")
             from stages.archive import run_archive
-            archive_stats = run_archive(sb, config)
+            archive_stats = run_archive(
+                sb, config, snapshot_date=snapshot_date, expected_item_count=stats["ranked"],
+            )
             stats["archived"] = archive_stats.get("daily", 0)
 
             # Stage 5.5: Subject Insights (only for production runs)
@@ -155,14 +157,13 @@ def run_pipeline(
             except Exception as e:
                 print(f"⚠️ Subject Insights 阶段异常（跳过）: {e}")
 
-        tracker.finish_run(stats)
-
     except Exception as e:
         stats["errors"] += 1
         tracker.finish_run(stats, error=str(e))
         print(f"\n❌ Pipeline 失败: {e}")
         raise
 
+    tracker.finish_run(stats)
     total_cost = (datetime.now() - start_time).total_seconds()
     print(f"\n{'═' * 60}")
     print(f"✨ Pipeline 完成 | {total_cost:.1f}s | scraped={stats['scraped']} "
@@ -172,3 +173,4 @@ def run_pipeline(
           f"subject_insights={stats['subject_insights']} "
           f"errors={stats['errors']}")
     print(f"{'═' * 60}\n")
+    return not table_suffix and mode != "test" and stats["archived"] == 1
