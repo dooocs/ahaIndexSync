@@ -34,6 +34,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Run pipeline
+        id: pipeline
         env:
           TZ: Asia/Shanghai
           AHA_DB_TARGET: ${{ vars.AHA_DB_TARGET }}
@@ -91,7 +92,7 @@ jobs:
           PY
 
       - name: Trigger ahaIndex2 dispatch
-        if: ${{ inputs.run_mode != 'test' }}
+        if: ${{ inputs.run_mode != 'test' && inputs.table_suffix == '' && steps.pipeline.outputs.publish_ready == 'true' }}
         run: |
           TARGET_OWNER="${GITHUB_REPOSITORY_OWNER:?GITHUB_REPOSITORY_OWNER is not set}"
           TARGET_REPO="ahaIndex2"

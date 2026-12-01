@@ -10,6 +10,7 @@ AhaIndexSync Pipeline 统一入口
 
 import argparse
 import os
+from datetime import date
 from pipeline.runner import run_pipeline
 
 
@@ -21,12 +22,15 @@ def main():
     parser.add_argument("--date", default="", help="指定 snapshot_date（如 2026-05-03），用于回补历史数据")
     args = parser.parse_args()
 
-    run_pipeline(
+    publish_ready = run_pipeline(
         mode=args.mode,
         table_suffix=args.suffix,
         scraper_name=args.scraper,
-        override_date=args.date or None,
+        override_date=args.date or date.today().isoformat(),
     )
+    if publish_ready and (output := os.environ.get("GITHUB_OUTPUT")):
+        with open(output, "a", encoding="utf-8") as stream:
+            stream.write("publish_ready=true\n")
 
 
 if __name__ == "__main__":
