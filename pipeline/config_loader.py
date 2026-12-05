@@ -32,18 +32,6 @@ class PromptConfig:
 
 
 @dataclass
-class ScraperConfig:
-    id: str
-    scraper_type: str
-    name: str
-    priority: int
-    config: dict
-    slug: str = ''
-    source_type: str = ''
-    content_type: str = ''
-
-
-@dataclass
 class RankGroupConfig:
     group_name: str
     source_names: list[str]
@@ -66,20 +54,12 @@ class DisplayMetricConfig:
 
 
 @dataclass
-class ContentFetchRule:
-    rule_type: str
-    value: str
-
-
-@dataclass
 class PipelineConfig:
-    scrapers: list[ScraperConfig] = field(default_factory=list)
     prompts: dict[str, PromptConfig] = field(default_factory=dict)
     rank_groups: list[RankGroupConfig] = field(default_factory=list)
     tag_slots: list[TagSlotConfig] = field(default_factory=list)
     params: dict[str, any] = field(default_factory=dict)
     display_metrics: dict[str, list[dict]] = field(default_factory=dict)
-    fetch_rules: list[ContentFetchRule] = field(default_factory=list)
 
     def get_param(self, key: str, default=None):
         val = self.params.get(key, default)
@@ -93,17 +73,8 @@ class PipelineConfig:
     def get_prompt(self, name: str) -> PromptConfig | None:
         return self.prompts.get(name)
 
-    @property
-    def skip_domains(self) -> set[str]:
-        return {r.value for r in self.fetch_rules if r.rule_type == "skip_domain"}
-
-    @property
-    def fulltext_tags(self) -> set[str]:
-        return {r.value for r in self.fetch_rules if r.rule_type == "fetch_fulltext_tag"}
-
     def to_snapshot(self) -> dict:
         return {
-            "scrapers": [{"id": s.id, "type": s.scraper_type, "name": s.name, "slug": s.slug} for s in self.scrapers],
             "prompts": {k: {"model": v.model, "version": v.version} for k, v in self.prompts.items()},
             "rank_groups": [{"group": g.group_name, "limit": g.limit} for g in self.rank_groups],
             "tag_slots": {t.tag_name: t.max_slots for t in self.tag_slots},
@@ -127,21 +98,6 @@ def _select_rows(label: str, build_query: Callable[[], Any], attempts: int = 5) 
 
 def load_config(sb: Client) -> PipelineConfig:
     cfg = PipelineConfig()
-
-    rows = _select_rows(
-        "scraper_configs",
-        lambda: sb.table("scraper_configs").select("*").eq("enabled", True).order("priority"),
-    )
-    cfg.scrapers = [
-        ScraperConfig(
-            id=r["id"], scraper_type=r["scraper_type"], name=r["name"],
-            priority=r["priority"], config=r["config"] if isinstance(r["config"], dict) else json.loads(r["config"]),
-            slug=r.get("slug", ""),
-            source_type=r.get("source_type", ""),
-            content_type=r.get("content_type", ""),
-        )
-        for r in rows
-    ]
 
     rows = _select_rows(
         "prompt_templates",
@@ -190,13 +146,7 @@ def load_config(sb: Client) -> PipelineConfig:
         for r in rows
     }
 
-    rows = _select_rows(
-        "content_fetch_rules",
-        lambda: sb.table("content_fetch_rules").select("*").eq("enabled", True),
-    )
-    cfg.fetch_rules = [ContentFetchRule(rule_type=r["rule_type"], value=r["value"]) for r in rows]
-
-    print(f"📋 配置加载完成: {len(cfg.scrapers)} scrapers, {len(cfg.prompts)} prompts, "
+    print(f"📋 配置加载完成: {len(cfg.prompts)} prompts, "
           f"{len(cfg.rank_groups)} rank groups, {len(cfg.tag_slots)} tag slots")
 
     return cfg

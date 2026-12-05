@@ -13,14 +13,12 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from supabase import Client
 
 from pipeline.config_loader import PipelineConfig
 from infra.db import table_names
 from infra.time_utils import today_str
-from infra.link_checker import is_accessible
 
 
 def _dedup_by_url(data: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -42,30 +40,11 @@ def _dedup_by_url(data: list[dict]) -> tuple[list[dict], list[dict]]:
     return list(seen.values()), dupes
 
 
-def _check_links_batch(candidates: list[dict], max_workers: int = 10) -> tuple[list[dict], list[dict]]:
-    alive, dead = [], []
-
-    def _check(item):
-        url = item.get("original_url", "")
-        return item, is_accessible(url) if url else True
-
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {pool.submit(_check, c): c for c in candidates}
-        for future in as_completed(futures):
-            try:
-                item, ok = future.result()
-                (alive if ok else dead).append(item)
-            except Exception:
-                alive.append(futures[future])
-    return alive, dead
-
-
 def run_coarse_filter(sb: Client, config: PipelineConfig, table_suffix: str = "") -> dict:
     _, processed_table, _, _ = table_names(table_suffix)
     today = today_str()
 
     min_aha = float(config.get_param("coarse_filter_min_aha", 0.25))
-    link_workers = int(config.get_param("link_check_max_workers", 10))
 
     data = sb.table(processed_table).select("*").eq("snapshot_date", today).execute().data or []
     initial = len(data)
@@ -84,13 +63,8 @@ def run_coarse_filter(sb: Client, config: PipelineConfig, table_suffix: str = ""
     if low_aha:
         print(f"⚖️ aha_index<{min_aha}: 去除 {low_aha} 条，保留 {len(data)} 条")
 
-    if data:
-        print(f"🔗 链接检查中 ({len(data)} 条)...")
-        data, dead_links = _check_links_batch(data, link_workers)
-        if dead_links:
-            print(f"🔗 死链: {len(dead_links)} 条，保留 {len(data)} 条")
-    else:
-        dead_links = []
+    dead_links = [item for item in data if (item.get("extra") or {}).get("link_accessible") is False]
+    data = [item for item in data if (item.get("extra") or {}).get("link_accessible") is not False]
 
     data.sort(key=lambda x: x.get("aha_index") or 0, reverse=True)
 

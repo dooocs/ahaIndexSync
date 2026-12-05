@@ -16,14 +16,6 @@ from infra.db import table_names, upsert_raw_item, upsert_content_initial
 from infra.models import RawItem
 
 
-def _twitter_scraper_snapshot(config: PipelineConfig) -> tuple[str, dict]:
-    """Return the source scraper slug/config used for the synthetic digest row."""
-    for sc in getattr(config, "scrapers", []) or []:
-        if sc.name == "X (Twitter)" or sc.scraper_type == "twitter_twscrape":
-            return sc.slug or "x-twitter-", sc.config or {}
-    return "x-twitter-", {}
-
-
 def run_tweet_aggregate(
     sb: Client,
     config: PipelineConfig,
@@ -40,6 +32,7 @@ def run_tweet_aggregate(
         .select(f"*, {content_table}(raw_body)")
         .eq("snapshot_date", today_str)
         .eq("content_type", "tweet")
+        .eq("scraper_slug", "octopus")
         .execute()
         .data
         or []
@@ -112,7 +105,6 @@ def run_tweet_aggregate(
 
     # 插入聚合后的 digest，并同步写入 items_content。
     # Stage 2 通过 raw_items JOIN items_content 查待处理项；缺少 content 记录会导致 digest 永远不进入展示链路。
-    scraper_slug, scraper_config_snapshot = _twitter_scraper_snapshot(config)
     digest = RawItem(
         title=title,
         original_url=f"tweet_digest://{today_str}",
@@ -133,22 +125,11 @@ def run_tweet_aggregate(
         },
         published_at=today,
         snapshot_date=today,
-        scraper_slug=scraper_slug,
-        scraper_config_snapshot=scraper_config_snapshot,
+        scraper_slug="octopus",
+        scraper_config_snapshot={"consumer": "ahaIndexSync"},
     )
     upsert_raw_item(digest, raw_table)
     upsert_content_initial(digest.id, digest.body_text, content_table)
-
-    # digest 写入成功后再删除原始 tweet，避免约束或网络错误导致原文先丢失。
-    tweet_ids = [r["id"] for r in rows]
-    if tweet_ids:
-        batch_size = 100
-        for i in range(0, len(tweet_ids), batch_size):
-            batch = tweet_ids[i:i + batch_size]
-            sb.table(raw_table).delete().in_("id", batch).execute()
-        for i in range(0, len(tweet_ids), batch_size):
-            batch = tweet_ids[i:i + batch_size]
-            sb.table(content_table).delete().in_("item_id", batch).execute()
 
     print(f"  🐦 聚合 {len(tweets)} 条推文 → 1 条 digest（❤️ {total_likes} 🔁 {total_retweets}）")
     return {"aggregated": len(tweets), "digest_id": digest.id}

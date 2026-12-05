@@ -1,55 +1,15 @@
-# enrichers/hn_comments.py
-"""
-HN Comments Enricher
---------------------
-触发条件：source_name == 'HackerNews' 且 raw_metrics.hn_id 存在
-
-流程：
-  1. Algolia HN API 一次调用 → 完整评论树（含 points）
-  2. 展平评论 → 按 points 排序取 Top 20
-  3. LLM 分析 → sentiment / core_debate / top_insights / alternatives / alternative_repos / valuable_links
-  4. alternative_repos 中含 GitHub 链接的 → subject 候选（project 类型）
-"""
+"""Analyse the Hacker News comments collected with a story."""
 
 from __future__ import annotations
 
 import json
 import time
 
-import requests
 
 from enrichers.base import BaseEnricher, EnrichmentResult, SubjectCandidate
 from enrichers.registry import register
 from enrichers._utils import github_slug
 from infra.llm import call_llm
-
-ALGOLIA_ITEM_URL = "https://hn.algolia.com/api/v1/items/{hn_id}"
-
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (compatible; AmazingIndexBot/1.0; +https://amazingindex.com)"
-    )
-}
-
-
-def _flatten_comments(node: dict, out: list[dict], depth: int = 0, max_depth: int = 3):
-    """递归展平评论树。忽略已删除/死亡评论。"""
-    if not node:
-        return
-    if node.get("type") == "comment":
-        text = (node.get("text") or "").strip()
-        if text and not node.get("dead") and not node.get("deleted"):
-            out.append({
-                "points": node.get("points") or 0,
-                "author": node.get("author") or "",
-                "text": text,
-                "depth": depth,
-            })
-    if depth >= max_depth:
-        return
-    for child in node.get("children") or []:
-        _flatten_comments(child, out, depth + 1, max_depth)
-
 
 def _strip_html(text: str) -> str:
     import re
@@ -85,26 +45,16 @@ class HNCommentsEnricher(BaseEnricher):
         if not hn_id:
             return None
 
-        try:
-            resp = requests.get(ALGOLIA_ITEM_URL.format(hn_id=hn_id), timeout=15, headers=HEADERS)
-            resp.raise_for_status()
-            tree = resp.json()
-        except Exception as e:
-            print(f"  ⚠️ [hn_comments] Algolia 获取失败 hn_id={hn_id}: {e}")
-            return None
-
-        comments: list[dict] = []
-        for child in tree.get("children") or []:
-            _flatten_comments(child, comments)
-
+        context = item.get("extra") or {}
+        if isinstance(context, str):
+            context = json.loads(context)
+        comments = [c for c in context.get("top_comments", []) if isinstance(c, dict) and c.get("text")]
         if not comments:
             return None
-
-        comments.sort(key=lambda c: c.get("points") or 0, reverse=True)
         top = comments[:20]
 
         comments_text = "\n\n".join(
-            f"[{c['points']}] {c['author']}: {_strip_html(c['text'])[:400]}"
+            f"[{c.get('points', 0)}] {c.get('author', '')}: {_strip_html(c['text'])[:400]}"
             for c in top
         )
 
@@ -117,7 +67,7 @@ class HNCommentsEnricher(BaseEnricher):
                     "hn_id": hn_id,
                     "comment_count": len(comments),
                     "top_comments_raw": [
-                        {"points": c["points"], "author": c["author"], "text": _strip_html(c["text"])[:300]}
+                        {"points": c.get("points", 0), "author": c.get("author", ""), "text": _strip_html(c["text"])[:300]}
                         for c in top[:3]
                     ],
                     "llm_skipped": True,
@@ -170,7 +120,7 @@ class HNCommentsEnricher(BaseEnricher):
             "core_debate": ai.get("core_debate"),
             "top_insights": ai.get("top_insights") or [],
             "top_comments_raw": [
-                {"points": c["points"], "author": c["author"], "text": _strip_html(c["text"])[:300]}
+                {"points": c.get("points", 0), "author": c.get("author", ""), "text": _strip_html(c["text"])[:300]}
                 for c in top[:3]
             ],
             "alternatives": ai.get("alternatives") or [],

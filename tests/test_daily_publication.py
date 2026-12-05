@@ -42,7 +42,8 @@ class DailyPublicationTests(unittest.TestCase):
         self.saved = self.archive.upsert.return_value.select.return_value.execute.return_value
         self.saved.data = [{"snapshot_date": self.date, "item_count": 1}]
         stack.enter_context(patch("pipeline.runner.load_config"))
-        for stage in ("scrape", "tweet_aggregate", "fetch_content", "process", "coarse_filter", "enrich", "subject_insights"):
+        stack.enter_context(patch("pipeline.octopus_input.require_handoff", return_value=1))
+        for stage in ("tweet_aggregate", "process", "coarse_filter", "enrich", "subject_insights"):
             stack.enter_context(patch(f"stages.{stage}.run_{stage}", return_value={}))
         self.rank = stack.enter_context(patch("stages.rank.run_rank", return_value={"display_count": 1}))
         self.fresh = stack.enter_context(patch("pipeline.run_tracker.make_supabase_client"))

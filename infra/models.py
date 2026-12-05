@@ -68,15 +68,3 @@ class ContentRecord:
     def body(self) -> str:
         """下游统一取内容：优先全文，回退到原始摘要。"""
         return self.enriched_body or self.raw_body or ""
-
-
-class BaseScraper:
-    """配置驱动的抓取引擎基类。"""
-
-    def __init__(self, name: str, config: dict):
-        self.name = name
-        self.config = config
-        self.snapshot_date: Optional[str] = None
-
-    def fetch(self) -> list[RawItem]:
-        raise NotImplementedError

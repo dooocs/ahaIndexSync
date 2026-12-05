@@ -104,17 +104,14 @@ class TestTweetAggregate(unittest.TestCase):
         upsert_raw.assert_called_once()
         digest = upsert_raw.call_args.args[0]
         self.assertEqual(digest.content_type, "tweet_digest")
-        self.assertEqual(digest.scraper_slug, "x-twitter-")
-        self.assertEqual(digest.scraper_config_snapshot, {"content_type": "tweet"})
+        self.assertEqual(digest.scraper_slug, "octopus")
+        self.assertEqual(digest.scraper_config_snapshot, {"consumer": "ahaIndexSync"})
         self.assertEqual(digest.raw_metrics["tweet_count"], 2)
         upsert_content.assert_called_once_with(digest.id, digest.body_text, "items_content")
         self.assertIn("@alice: First full tweet body", digest.body_text)
         self.assertIn("@bob: Second tweet", digest.body_text)
-        self.assertIn(("raw_items", "id", ["tweet-1", "tweet-2"]), sb.deletes)
-        self.assertIn(("items_content", "item_id", ["tweet-1", "tweet-2"]), sb.deletes)
-        self.assertEqual(sb.events[0][0], "upsert_raw")
-        self.assertEqual(sb.events[1][0], "upsert_content")
-        self.assertEqual(sb.events[2][0], "delete")
+        self.assertEqual(sb.deletes, [])
+        self.assertEqual([e[0] for e in sb.events], ["upsert_raw", "upsert_content"])
 
 
 if __name__ == "__main__":

@@ -22,7 +22,6 @@ def get_supabase():
 def run_pipeline(
     mode: str = "daily",
     table_suffix: str = "",
-    scraper_name: str = "",
     override_date: str | None = None,
 ) -> bool:
     if override_date:
@@ -38,18 +37,11 @@ def run_pipeline(
     sb = get_supabase()
     config = load_config(sb)
 
-    if scraper_name:
-        config.scrapers = [s for s in config.scrapers if s.name == scraper_name or s.scraper_type == scraper_name or s.slug == scraper_name]
-        if not config.scrapers:
-            print(f"❌ 找不到 scraper: {scraper_name}")
-            return False
-
     tracker = RunTracker(sb, run_type=mode, table_suffix=table_suffix)
     tracker.start_run(config.to_snapshot())
 
     stats = {
-        "scraped": 0,
-        "fetched_content": 0,
+        "handed_off": 0,
         "processed": 0,
         "coarse_survived": 0,
         "enriched": 0,
@@ -66,14 +58,9 @@ def run_pipeline(
     snapshot_date = date_cls.fromisoformat(snapshot_date_str)
 
     try:
-        # Stage 1: Scrape
-        print(f"\n{'─' * 40}")
-        print("📡 Stage 1: Scrape")
-        print(f"{'─' * 40}")
-        from stages.scrape import run_scrape
-        scrape_stats = run_scrape(sb, config, tracker, table_suffix, snapshot_date=snapshot_date)
-        stats["scraped"] = scrape_stats.get("saved", 0)
-        stats["errors"] += scrape_stats.get("errors", 0)
+        from pipeline.octopus_input import require_handoff
+        stats["handed_off"] = require_handoff(sb, snapshot_date_str, table_suffix)
+        print(f"Octopus · {snapshot_date_str} · {stats['handed_off']} 条输入")
 
         # Stage 1.3: Tweet Aggregate (推文聚合)
         print(f"\n{'─' * 40}")
@@ -85,17 +72,6 @@ def run_pipeline(
             stats["tweets_aggregated"] = agg_stats.get("aggregated", 0)
         except Exception as e:
             print(f"⚠️ Tweet Aggregate 阶段异常（降级为单独推文）: {e}")
-
-        # Stage 1.5: Fetch Content (全文抓取)
-        print(f"\n{'─' * 40}")
-        print("📥 Stage 1.5: Fetch Content")
-        print(f"{'─' * 40}")
-        try:
-            from stages.fetch_content import run_fetch_content
-            fetch_stats = run_fetch_content(sb, config, table_suffix, snapshot_date=snapshot_date_str)
-            stats["fetched_content"] = fetch_stats.get("success", 0)
-        except Exception as e:
-            print(f"⚠️ Fetch Content 阶段异常（降级为无全文）: {e}")
 
         # Stage 2: Process
         print(f"\n{'─' * 40}")
@@ -166,8 +142,8 @@ def run_pipeline(
     tracker.finish_run(stats)
     total_cost = (datetime.now() - start_time).total_seconds()
     print(f"\n{'═' * 60}")
-    print(f"✨ Pipeline 完成 | {total_cost:.1f}s | scraped={stats['scraped']} "
-          f"fetched={stats['fetched_content']} processed={stats['processed']} "
+    print(f"✨ Pipeline 完成 | {total_cost:.1f}s | handed_off={stats['handed_off']} "
+          f"processed={stats['processed']} "
           f"coarse={stats['coarse_survived']} enriched={stats['enriched']} "
           f"ranked={stats['ranked']} archived={stats['archived']} "
           f"subject_insights={stats['subject_insights']} "

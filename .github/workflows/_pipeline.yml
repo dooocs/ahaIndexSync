@@ -7,10 +7,6 @@ on:
         description: '数据库表后缀，生产为空，测试为 _test'
         type: string
         default: ""
-      scraper_name:
-        description: '指定 scraper name，为空时跑全量'
-        type: string
-        default: ""
       run_mode:
         description: '运行模式: daily / test / manual'
         type: string
@@ -40,15 +36,10 @@ jobs:
           AHA_DB_TARGET: ${{ vars.AHA_DB_TARGET }}
           SUPABASE_URL: ${{ (vars.AHA_DB_TARGET == 'consolidated' && vars.CONSOLIDATED_SUPABASE_URL) || (vars.AHA_DB_TARGET != 'consolidated' && (secrets.SUPABASE_URL)) }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ (vars.AHA_DB_TARGET == 'consolidated' && secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY) || (vars.AHA_DB_TARGET != 'consolidated' && (secrets.SUPABASE_SERVICE_ROLE_KEY)) }}
-          GH_MODELS_TOKEN: ${{ secrets.GH_MODELS_TOKEN }}
           KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
-          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
-          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
-          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
-          TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
           TABLE_SUFFIX: ${{ inputs.table_suffix }}
           RUN_MODE: ${{ inputs.run_mode }}
-          SCRAPER_NAME: ${{ inputs.scraper_name }}
+          OCTOPUS_WAIT_SECONDS: ${{ github.event_name == 'schedule' && '3600' || '0' }}
           OVERRIDE_DATE: ${{ inputs.override_date }}
         run: |
           if [[ -n "$AHA_DB_TARGET" ]]; then
@@ -56,17 +47,10 @@ jobs:
               [[ "$SUPABASE_URL" == "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net" ]]
               [[ "$SUPABASE_SERVICE_ROLE_KEY" == eyJ* || "$SUPABASE_SERVICE_ROLE_KEY" == sb_secret_* ]]
           fi
-          ARGS="--mode $RUN_MODE"
-          if [ -n "$TABLE_SUFFIX" ]; then
-            ARGS="$ARGS --suffix $TABLE_SUFFIX"
-          fi
-          if [ -n "$SCRAPER_NAME" ]; then
-            ARGS="$ARGS --scraper $SCRAPER_NAME"
-          fi
-          if [ -n "$OVERRIDE_DATE" ]; then
-            ARGS="$ARGS --date $OVERRIDE_DATE"
-          fi
-          python -u main.py $ARGS 2>&1 | tee pipeline.log
+          args=(--mode "$RUN_MODE")
+          if [[ -n "$TABLE_SUFFIX" ]]; then args+=(--suffix "$TABLE_SUFFIX"); fi
+          if [[ -n "$OVERRIDE_DATE" ]]; then args+=(--date "$OVERRIDE_DATE"); fi
+          python -u main.py "${args[@]}" 2>&1 | tee pipeline.log
         shell: bash
         timeout-minutes: 180
 

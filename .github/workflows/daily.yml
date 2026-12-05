@@ -2,13 +2,17 @@ name: Run PROD
 
 on:
   schedule:
-    - cron: '0 18 * * *'  # 北京时间凌晨 2:00 (UTC+8)
+    - cron: '0 18 * * *'  # 02:00 Asia/Shanghai
   workflow_dispatch:
     inputs:
       override_date:
         description: '回补日期（如 2026-05-03），留空使用当天日期'
         required: false
         default: ""
+
+concurrency:
+  group: daily-edition-production
+  cancel-in-progress: false
 
 jobs:
   run:

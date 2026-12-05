@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import httpx
 from supabase import create_client, Client
 from dotenv import load_dotenv
@@ -199,18 +199,21 @@ def get_pending_items_with_content(
         start, end = get_fetch_window(fetch_window_hours)
         query = query.gte("created_at", start.isoformat()).lte("created_at", end.isoformat())
 
-    raw_data = query.execute().data
+    def pages(query):
+        offset = 0
+        while True:
+            rows = query.range(offset, offset + 499).execute().data or []
+            yield from rows
+            if len(rows) < 500:
+                return
+            offset += len(rows)
 
-    from datetime import timedelta
-    week_ago = (datetime.now() - timedelta(days=7)).date().isoformat()
-    processed_raw_ids = {
-        r["item_id"]
-        for r in sb.table(proc_tbl)
-        .select("item_id")
-        .gte("snapshot_date", week_ago)
-        .execute()
-        .data
-    }
+    raw_data = list(pages(query.eq("scraper_slug", "octopus").order("id")))
+    end_day = date.fromisoformat(snapshot_date) if snapshot_date else date.today()
+    prior = (sb.table(proc_tbl).select("item_id")
+             .gte("snapshot_date", (end_day - timedelta(days=7)).isoformat())
+             .lte("snapshot_date", end_day.isoformat()).order("snapshot_date").order("item_id"))
+    processed_raw_ids = {row["item_id"] for row in pages(prior)}
 
     def _parse_json(val):
         if isinstance(val, str):
@@ -221,7 +224,10 @@ def get_pending_items_with_content(
         return val or {}
 
     result = []
+    digest_dates = {r.get("snapshot_date") for r in raw_data if r.get("content_type") == "tweet_digest"}
     for r in raw_data:
+        if r.get("content_type") == "tweet" and r.get("snapshot_date") in digest_dates:
+            continue
         if r["id"] in processed_raw_ids:
             continue
 
