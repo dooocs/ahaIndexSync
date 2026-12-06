@@ -33,26 +33,22 @@ jobs:
         id: pipeline
         env:
           TZ: Asia/Shanghai
-          AHA_DB_TARGET: ${{ vars.AHA_DB_TARGET }}
-          SUPABASE_URL: ${{ (vars.AHA_DB_TARGET == 'consolidated' && vars.CONSOLIDATED_SUPABASE_URL) || (vars.AHA_DB_TARGET != 'consolidated' && (secrets.SUPABASE_URL)) }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ (vars.AHA_DB_TARGET == 'consolidated' && secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY) || (vars.AHA_DB_TARGET != 'consolidated' && (secrets.SUPABASE_SERVICE_ROLE_KEY)) }}
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
           KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
           TABLE_SUFFIX: ${{ inputs.table_suffix }}
           RUN_MODE: ${{ inputs.run_mode }}
-          OCTOPUS_WAIT_SECONDS: ${{ github.event_name == 'schedule' && '3600' || '0' }}
+          OCTOPUS_WAIT_SECONDS: ${{ github.event_name == 'schedule' && '6000' || '0' }}
           OVERRIDE_DATE: ${{ inputs.override_date }}
         run: |
-          if [[ -n "$AHA_DB_TARGET" ]]; then
-              [[ "$AHA_DB_TARGET" == consolidated ]]
-              [[ "$SUPABASE_URL" == "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net" ]]
-              [[ "$SUPABASE_SERVICE_ROLE_KEY" == eyJ* || "$SUPABASE_SERVICE_ROLE_KEY" == sb_secret_* ]]
-          fi
+          [[ "$SUPABASE_URL" == "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net" ]]
+          [[ -n "$SUPABASE_SERVICE_ROLE_KEY" ]]
           args=(--mode "$RUN_MODE")
           if [[ -n "$TABLE_SUFFIX" ]]; then args+=(--suffix "$TABLE_SUFFIX"); fi
           if [[ -n "$OVERRIDE_DATE" ]]; then args+=(--date "$OVERRIDE_DATE"); fi
           python -u main.py "${args[@]}" 2>&1 | tee pipeline.log
         shell: bash
-        timeout-minutes: 180
+        timeout-minutes: 245
 
       - name: Surface log tail as annotations
         if: ${{ failure() }}

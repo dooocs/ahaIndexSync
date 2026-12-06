@@ -31,6 +31,12 @@ class _Query:
     def eq(self, *_args):
         return self
 
+    def order(self, *_args):
+        return self
+
+    def range(self, *_args):
+        return self
+
     def delete(self):
         self.operation = "delete"
         return self
@@ -98,7 +104,8 @@ class TestTweetAggregate(unittest.TestCase):
         with patch("stages.tweet_aggregate.upsert_raw_item", side_effect=_record_raw) as upsert_raw, patch(
             "stages.tweet_aggregate.upsert_content_initial", side_effect=_record_content
         ) as upsert_content:
-            stats = run_tweet_aggregate(sb, config=config, snapshot_date=date(2026, 6, 5))
+            sb.rows.append({"id": "unsubscribed", "title": "out of scope"})
+            stats = run_tweet_aggregate(sb, config=config, snapshot_date=date(2026, 6, 5), input_ids={"tweet-1", "tweet-2"})
 
         self.assertEqual(stats["aggregated"], 2)
         upsert_raw.assert_called_once()

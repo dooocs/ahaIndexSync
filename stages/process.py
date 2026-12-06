@@ -47,13 +47,14 @@ def _process_item(item: RawItem, content: ContentRecord, config: PipelineConfig,
         return False, item.title
 
 
-def run_process(sb: Client, config: PipelineConfig, table_suffix: str = "", snapshot_date: str | None = None) -> dict:
+def run_process(sb: Client, config: PipelineConfig, table_suffix: str = "", snapshot_date: str | None = None,
+                input_ids: set[str] | None = None) -> dict:
     raw_table, processed_table, _, content_table = table_names(table_suffix)
     api_key = os.getenv("KIMI_API_KEY", "")
     max_workers = int(config.get_param("process_max_workers", 3))
     fetch_window = int(config.get_param("fetch_window_hours", 24))
 
-    pending = get_pending_items_with_content(raw_table, content_table, processed_table, fetch_window, snapshot_date=snapshot_date)
+    pending = get_pending_items_with_content(raw_table, content_table, processed_table, fetch_window, snapshot_date=snapshot_date, input_ids=input_ids)
     print(f"📋 待处理 {len(pending)} 条，并发数 {max_workers}")
 
     if not pending:

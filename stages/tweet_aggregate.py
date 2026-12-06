@@ -2,7 +2,7 @@
 """
 Twitter 推文聚合阶段
 --------------------
-在 scrape 之后、fetch_content 之前运行。
+从日报本批订阅的推文生成场景内容。
 将当天所有 tweet 类型的 raw_items 聚合为一条 tweet_digest。
 """
 
@@ -12,7 +12,7 @@ from datetime import date
 
 from supabase import Client
 from pipeline.config_loader import PipelineConfig
-from infra.db import table_names, upsert_raw_item, upsert_content_initial
+from infra.db import pages, table_names, upsert_raw_item, upsert_content_initial
 from infra.models import RawItem
 
 
@@ -21,22 +21,22 @@ def run_tweet_aggregate(
     config: PipelineConfig,
     table_suffix: str = "",
     snapshot_date: date | None = None,
+    input_ids: set[str] | None = None,
 ) -> dict:
     raw_table, _, _, content_table = table_names(table_suffix)
     today = snapshot_date or date.today()
     today_str = today.isoformat()
 
     # 读取当天所有 tweet 类型的 raw_items
-    rows = (
+    query = (
         sb.table(raw_table)
         .select(f"*, {content_table}(raw_body)")
         .eq("snapshot_date", today_str)
         .eq("content_type", "tweet")
         .eq("scraper_slug", "octopus")
-        .execute()
-        .data
-        or []
+        .order("id")
     )
+    rows = [row for row in pages(query) if input_ids is None or row["id"] in input_ids]
 
     if not rows:
         print("  📭 无推文，跳过聚合")

@@ -175,12 +175,23 @@ def get_pending_items(raw_table: str | None = None, processed_table: str | None 
     return items
 
 
+def pages(query):
+    offset = 0
+    while True:
+        rows = query.range(offset, offset + 499).execute().data or []
+        yield from rows
+        if len(rows) < 500:
+            return
+        offset += len(rows)
+
+
 def get_pending_items_with_content(
     raw_table: str | None = None,
     content_table: str | None = None,
     processed_table: str | None = None,
     fetch_window_hours: int = 24,
     snapshot_date: str | None = None,
+    input_ids: set[str] | None = None,
 ) -> list[tuple[RawItem, ContentRecord]]:
     """Stage 2 process 调用：JOIN raw_items + items_content，返回待处理项。"""
     sb = get_supabase()
@@ -199,16 +210,8 @@ def get_pending_items_with_content(
         start, end = get_fetch_window(fetch_window_hours)
         query = query.gte("created_at", start.isoformat()).lte("created_at", end.isoformat())
 
-    def pages(query):
-        offset = 0
-        while True:
-            rows = query.range(offset, offset + 499).execute().data or []
-            yield from rows
-            if len(rows) < 500:
-                return
-            offset += len(rows)
-
-    raw_data = list(pages(query.eq("scraper_slug", "octopus").order("id")))
+    raw_data = [row for row in pages(query.eq("scraper_slug", "octopus").order("id"))
+                if input_ids is None or row["id"] in input_ids]
     end_day = date.fromisoformat(snapshot_date) if snapshot_date else date.today()
     prior = (sb.table(proc_tbl).select("item_id")
              .gte("snapshot_date", (end_day - timedelta(days=7)).isoformat())

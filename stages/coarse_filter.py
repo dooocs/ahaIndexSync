@@ -5,10 +5,10 @@
 
 排除条件（满足任一即排除）：
   - aha_index < coarse_filter_min_aha（默认 0.25）
-  - 死链（HTTP 检查）
+  - Octopus 采集时标记为不可访问的链接
   - URL 重复（保留 aha_index 更高的一条）
 
-现有 Rank 阶段的 _dedup_by_url / _check_links_batch 已搬来此处。
+
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from __future__ import annotations
 from supabase import Client
 
 from pipeline.config_loader import PipelineConfig
-from infra.db import table_names
+from infra.db import pages, table_names
 from infra.time_utils import today_str
 
 
@@ -40,13 +40,14 @@ def _dedup_by_url(data: list[dict]) -> tuple[list[dict], list[dict]]:
     return list(seen.values()), dupes
 
 
-def run_coarse_filter(sb: Client, config: PipelineConfig, table_suffix: str = "") -> dict:
+def run_coarse_filter(sb: Client, config: PipelineConfig, table_suffix: str = "", *, input_ids: set[str] | None = None) -> dict:
     _, processed_table, _, _ = table_names(table_suffix)
     today = today_str()
 
     min_aha = float(config.get_param("coarse_filter_min_aha", 0.25))
 
-    data = sb.table(processed_table).select("*").eq("snapshot_date", today).execute().data or []
+    query = sb.table(processed_table).select("*").eq("snapshot_date", today).order("item_id")
+    data = [row for row in pages(query) if input_ids is None or row["item_id"] in input_ids]
     initial = len(data)
     print(f"📋 今日 processed_items 共 {initial} 条")
 

@@ -4,7 +4,7 @@ ahaIndexSync 是 Octopus 的 AI 日报消费者。Octopus 采集来源、正文�
 
 ## 执行流程
 
-1. 按业务日期读取 `aha_daily_handoff` 的交接记录，核对条目数、ID 摘要及对应正文行。
+1. 按业务日期确认 Octopus 已完成采集，按 `sync_daily_sources` 订阅读取共享原始记录。Sync 在一个数据库事务中写入日报输入和正文，并按回执里的条目加工。
 2. 聚合同日推文，生成摘要，对候选内容去重。日报读取 Octopus 保存的链接状态、评论、GitHub 元数据和相关搜索结果。
 3. 生成主题洞察、排序并核实归档，沿用现有官网发布入口。
 
@@ -12,7 +12,8 @@ ahaIndexSync 是 Octopus 的 AI 日报消费者。Octopus 采集来源、正文�
 
 | 表 | 用途 |
 |---|---|
-| `octp_pipelines`、`octp_pipeline_runs` | 日报订阅与交接记录 |
+| `sync_daily_sources` | 日报订阅、来源名称和内容类型映射 |
+| `octp_scrape_runs`、`octp_raw_item_observations` | 采集批次与各渠道的原始素材 |
 | `prompt_templates` | 所有 Prompt 模板（含模型、温度等） |
 | `rank_group_configs` | 精排分组定义 |
 | `tag_slot_configs` | 特殊标签每日名额 |
@@ -35,11 +36,12 @@ ahaIndexSync 是 Octopus 的 AI 日报消费者。Octopus 采集来源、正文�
 
 ## 本地运行
 
-用 `.env.example` 配置 Supabase 和模型凭证。在 Octopus 的 **Project daily input** 中选择日期与 `test`，完成交接后执行以下命令。生产日报使用独立的生产交接记录。
+用 `.env.example` 配置 Supabase 和模型凭证。在日报后台调整订阅，在 Octopus 后台调整采集。测试与生产从同一批素材读取，分别写入各自的加工表。
 
 ```bash
 pip install -r requirements.txt
+python main.py --check-input --date YYYY-MM-DD
 python main.py --mode test --suffix _test --date YYYY-MM-DD
 ```
 
-定时任务最多等待交接一小时。手动运行立即检查交接状态。缺失、失败或输入 ID 不匹配时，处理会在排序前终止。
+定时任务最多等待采集 100 分钟，手动任务立即核对。部分渠道失败时记录渠道并加工可用素材。整批失败、缺少应采渠道或订阅为空时，处理在排序前终止。

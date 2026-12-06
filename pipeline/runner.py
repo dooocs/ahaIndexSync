@@ -58,8 +58,13 @@ def run_pipeline(
     snapshot_date = date_cls.fromisoformat(snapshot_date_str)
 
     try:
-        from pipeline.octopus_input import require_handoff
-        stats["handed_off"] = require_handoff(sb, snapshot_date_str, table_suffix)
+        from pipeline.octopus_input import prepare_daily_input
+        receipt = prepare_daily_input(sb, snapshot_date_str, table_suffix)
+        input_ids = set(receipt["item_ids"])
+        stats["handed_off"] = len(input_ids)
+        stats["octopus_run_id"] = receipt.get("run_id")
+        stats["collection_status"] = receipt["collection_status"]
+        stats["failed_channels"] = receipt.get("failed_channels", [])
         print(f"Octopus · {snapshot_date_str} · {stats['handed_off']} 条输入")
 
         # Stage 1.3: Tweet Aggregate (推文聚合)
@@ -68,7 +73,9 @@ def run_pipeline(
         print(f"{'─' * 40}")
         try:
             from stages.tweet_aggregate import run_tweet_aggregate
-            agg_stats = run_tweet_aggregate(sb, config, table_suffix, snapshot_date=snapshot_date)
+            agg_stats = run_tweet_aggregate(sb, config, table_suffix, snapshot_date=snapshot_date, input_ids=input_ids)
+            if digest_id := agg_stats.get("digest_id"):
+                input_ids.add(digest_id)
             stats["tweets_aggregated"] = agg_stats.get("aggregated", 0)
         except Exception as e:
             print(f"⚠️ Tweet Aggregate 阶段异常（降级为单独推文）: {e}")
@@ -78,7 +85,7 @@ def run_pipeline(
         print("🤖 Stage 2: Process")
         print(f"{'─' * 40}")
         from stages.process import run_process
-        process_stats = run_process(sb, config, table_suffix, snapshot_date=snapshot_date_str)
+        process_stats = run_process(sb, config, table_suffix, snapshot_date=snapshot_date_str, input_ids=input_ids)
         stats["processed"] = process_stats.get("success", 0)
         stats["errors"] += process_stats.get("failed", 0)
 
@@ -87,7 +94,7 @@ def run_pipeline(
         print("🪓 Stage 3a: Coarse Filter")
         print(f"{'─' * 40}")
         from stages.coarse_filter import run_coarse_filter
-        coarse_stats = run_coarse_filter(sb, config, table_suffix)
+        coarse_stats = run_coarse_filter(sb, config, table_suffix, input_ids=input_ids)
         candidates = coarse_stats.get("items", [])
         stats["coarse_survived"] = coarse_stats.get("survived", 0)
 
