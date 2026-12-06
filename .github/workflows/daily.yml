@@ -5,6 +5,11 @@ on:
     - cron: '0 18 * * *'  # 02:00 Asia/Shanghai
   workflow_dispatch:
     inputs:
+      check_input:
+        description: '只读核对订阅输入'
+        required: false
+        type: boolean
+        default: false
       override_date:
         description: '回补日期（如 2026-05-03），留空使用当天日期'
         required: false
@@ -21,4 +26,5 @@ jobs:
       table_suffix: ""
       run_mode: "daily"
       override_date: ${{ inputs.override_date }}
+      check_input: ${{ inputs.check_input || false }}
     secrets: inherit

@@ -3,6 +3,9 @@ name: Pipeline
 on:
   workflow_call:
     inputs:
+      check_input:
+        type: boolean
+        default: false
       table_suffix:
         description: '数据库表后缀，生产为空，测试为 _test'
         type: string
@@ -40,10 +43,12 @@ jobs:
           RUN_MODE: ${{ inputs.run_mode }}
           OCTOPUS_WAIT_SECONDS: ${{ github.event_name == 'schedule' && '6000' || '0' }}
           OVERRIDE_DATE: ${{ inputs.override_date }}
+          CHECK_INPUT: ${{ inputs.check_input }}
         run: |
           [[ "$SUPABASE_URL" == "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net" ]]
           [[ -n "$SUPABASE_SERVICE_ROLE_KEY" ]]
           args=(--mode "$RUN_MODE")
+          if [[ "$CHECK_INPUT" == "true" ]]; then args+=(--check-input); fi
           if [[ -n "$TABLE_SUFFIX" ]]; then args+=(--suffix "$TABLE_SUFFIX"); fi
           if [[ -n "$OVERRIDE_DATE" ]]; then args+=(--date "$OVERRIDE_DATE"); fi
           python -u main.py "${args[@]}" 2>&1 | tee pipeline.log

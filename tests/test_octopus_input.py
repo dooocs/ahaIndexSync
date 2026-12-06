@@ -33,3 +33,13 @@ class DailyInputTests(unittest.TestCase):
                     prepare_daily_input(self.sb, "2026-12-06", "")
         with self.assertRaises(ValueError):
             prepare_daily_input(self.sb, "2026-12-06", "_unknown")
+
+    def test_check_input_cli_only_reads_the_production_projection(self):
+        import main
+        self.rpc.return_value.data = self.ready
+        with patch("sys.argv", ["main.py", "--date", "2026-12-06", "--check-input"]), \
+             patch("pipeline.runner.get_supabase", return_value=self.sb), patch("main.run_pipeline") as pipeline:
+            main.main()
+        pipeline.assert_not_called()
+        self.assertTrue(self.sb.rpc.call_args.args[1]["p_preview"])
+        self.assertFalse(self.sb.rpc.call_args.args[1]["p_test"])
