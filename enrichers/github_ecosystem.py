@@ -6,9 +6,9 @@ import json
 import time
 
 
-from enrichers.base import BaseEnricher, EnrichmentResult, SubjectCandidate
+from enrichers.base import BaseEnricher, EnrichmentResult
 from enrichers.registry import register
-from enrichers._utils import github_slug, primary_github_repo_for_item, parse_github_repo
+from enrichers._utils import primary_github_repo_for_item
 from infra.llm import call_llm
 
 @register("github_ecosystem")
@@ -54,7 +54,6 @@ class GithubEcosystemEnricher(BaseEnricher):
                     "candidates_raw": [{"name": c["full_name"], "stars": c["stargazers_count"]} for c in candidates],
                     "llm_skipped": True,
                 },
-                subject_candidates=[],
             )
 
         prompt = prompt_cfg.render(
@@ -71,31 +70,6 @@ class GithubEcosystemEnricher(BaseEnricher):
             return None
 
         competitors = ai.get("competitors") or []
-        subject_candidates: list[SubjectCandidate] = []
-        for comp in competitors:
-            if not isinstance(comp, dict):
-                continue
-            name = (comp.get("name") or "").strip().strip("/")
-            if not name or "/" not in name:
-                continue
-            parts = name.split("/")
-            c_owner, c_repo = parts[0], parts[1]
-            if not c_owner or not c_repo:
-                continue
-            slug = github_slug(c_owner, c_repo)
-            subject_candidates.append(SubjectCandidate(
-                slug=slug,
-                type="project",
-                display_name=f"{c_owner}/{c_repo}",
-                description=comp.get("comparison") or f"{full_name} 的竞品",
-                metadata={
-                    "repo_full_name": f"{c_owner}/{c_repo}",
-                    "stars": comp.get("stars"),
-                },
-                role="mentioned",
-                context=f"{full_name} 的生态竞品",
-            ))
-
         data = {
             "repo_full_name": full_name,
             "stars": metrics.get("stars"),
@@ -112,5 +86,4 @@ class GithubEcosystemEnricher(BaseEnricher):
             enrichment_type=self.enrichment_type,
             enricher_name=self.name,
             data=data,
-            subject_candidates=subject_candidates,
         )

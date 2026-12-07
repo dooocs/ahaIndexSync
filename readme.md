@@ -6,7 +6,7 @@ ahaIndexSync 是 Octopus 的 AI 日报消费者。Octopus 采集来源、正文�
 
 1. 按业务日期确认 Octopus 已完成采集，按 `sync_daily_sources` 订阅读取共享原始记录。Sync 在一个数据库事务中写入日报输入和正文，并按回执里的条目加工。
 2. 聚合同日推文，生成摘要，对候选内容去重。日报读取 Octopus 保存的链接状态、评论、GitHub 元数据和相关搜索结果。
-3. 生成主题洞察、排序并核实归档，沿用现有官网发布入口。
+3. 对候选内容做二层增厚（HN 评论、GitHub 生态、Web 搜索）、精排并核实归档，沿用现有官网发布入口。
 
 ## 配置表
 
@@ -20,10 +20,7 @@ ahaIndexSync 是 Octopus 的 AI 日报消费者。Octopus 采集来源、正文�
 | `pipeline_params` | 全局参数 KV |
 | `display_metrics_configs` | 前端展示指标 |
 | `pipeline_runs` | Pipeline 执行记录 |
-| `item_enrichments` | 第二层增厚数据（社区反馈 / 竞品 / 历史） |
-| `subjects` | 被追踪的事物（project/product/org/person/concept） |
-| `subject_mentions` | item 与 subject 的多对多关联 |
-| `subject_aliases` | 人工 slug 合并通道 |
+| `item_enrichments` | 第二层增厚数据（HN 评论 / GitHub 生态 / Web 搜索） |
 
 ### Enrich 相关参数（`pipeline_params`）
 

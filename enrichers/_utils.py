@@ -1,10 +1,9 @@
 # enrichers/_utils.py
-"""enricher 共享的小工具：URL 解析、GitHub slug 构造等。"""
+"""enricher 共享的小工具：GitHub URL 解析。"""
 
 from __future__ import annotations
 
 import re
-from urllib.parse import urlparse
 
 _GITHUB_REPO_RE = re.compile(
     r"https?://(?:www\.)?github\.com/([A-Za-z0-9][\w.-]*)/([A-Za-z0-9][\w.-]*)",
@@ -44,33 +43,6 @@ def parse_github_repo(url: str) -> tuple[str, str] | None:
     if not repo or repo.startswith("."):
         return None
     return owner, repo
-
-
-def github_slug(owner: str, repo: str) -> str:
-    return f"github:{owner}/{repo}"
-
-
-def extract_github_repos_from_text(text: str, limit: int = 20) -> list[tuple[str, str]]:
-    """从任意文本中抽取所有 github.com/owner/repo 形式的 URL。"""
-    if not text:
-        return []
-    seen: set[tuple[str, str]] = set()
-    out: list[tuple[str, str]] = []
-    for m in _GITHUB_REPO_RE.finditer(text):
-        owner, repo = m.group(1), m.group(2)
-        if owner.lower() in _GITHUB_RESERVED:
-            continue
-        repo = _clean_repo(repo)
-        if not repo:
-            continue
-        key = (owner, repo)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(key)
-        if len(out) >= limit:
-            break
-    return out
 
 
 def primary_github_repo_for_item(item: dict) -> tuple[str, str] | None:

@@ -47,7 +47,6 @@ def run_pipeline(
         "enriched": 0,
         "ranked": 0,
         "archived": 0,
-        "subject_insights": 0,
         "errors": 0,
     }
 
@@ -128,18 +127,6 @@ def run_pipeline(
             )
             stats["archived"] = archive_stats.get("daily", 0)
 
-            # Stage 5.5: Subject Insights (only for production runs)
-            print(f"\n{'─' * 40}")
-            print("🧭 Stage 5.5: Subject Insights")
-            print(f"{'─' * 40}")
-            try:
-                from stages.subject_insights import run_subject_insights
-                insights_stats = run_subject_insights(sb, config, snapshot_date_str)
-                stats["subject_insights"] = insights_stats.get("written", 0)
-                stats["subject_insights_failed"] = insights_stats.get("failed", 0)
-            except Exception as e:
-                print(f"⚠️ Subject Insights 阶段异常（跳过）: {e}")
-
     except Exception as e:
         stats["errors"] += 1
         tracker.finish_run(stats, error=str(e))
@@ -153,7 +140,6 @@ def run_pipeline(
           f"processed={stats['processed']} "
           f"coarse={stats['coarse_survived']} enriched={stats['enriched']} "
           f"ranked={stats['ranked']} archived={stats['archived']} "
-          f"subject_insights={stats['subject_insights']} "
           f"errors={stats['errors']}")
     print(f"{'═' * 60}\n")
     return not table_suffix and mode != "test" and stats["archived"] == 1
