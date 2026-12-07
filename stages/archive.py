@@ -188,15 +188,27 @@ def _generate_summary(top_stories: list[str], year: int, month: int, avg_score: 
         top_stories="\n".join(f"- {s}" for s in top_stories),
     )
 
-    try:
-        resp = requests.post(
-            f"{prompt_cfg.model_base_url}/chat/completions",
-            headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
-            json={'model': prompt_cfg.model, 'messages': [{'role': 'user', 'content': prompt}], 'temperature': prompt_cfg.temperature},
-            timeout=30,
-        )
-        resp.raise_for_status()
-        return resp.json()['choices'][0]['message']['content'].strip()
-    except Exception as e:
-        print(f"[monthly] 摘要生成失败: {e}")
-        return None
+    from infra.llm import _handle_invalid_temperature, _model_extra_body, _resolve_temperature, make_llm_client
+
+    client = make_llm_client(prompt_cfg.model_base_url, api_key)
+    temperature = _resolve_temperature(prompt_cfg.model, prompt_cfg.temperature)
+    extra_body = _model_extra_body(prompt_cfg.model)
+
+    for _ in range(3):
+        try:
+            resp = client.chat.completions.create(
+                model=prompt_cfg.model,
+                messages=[{'role': 'user', 'content': prompt}],
+                temperature=temperature,
+                extra_body=extra_body,
+            )
+            content = (resp.choices[0].message.content or '').strip()
+            return content or None
+        except Exception as e:
+            fallback_temp = _handle_invalid_temperature(prompt_cfg.model, temperature, str(e))
+            if fallback_temp is not None:
+                temperature = fallback_temp
+                continue
+            print(f"[monthly] 摘要生成失败: {e}")
+            return None
+    return None

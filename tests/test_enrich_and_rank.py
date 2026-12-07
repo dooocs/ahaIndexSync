@@ -146,6 +146,73 @@ class EnrichAndRankTests(unittest.TestCase):
         self.assertEqual(enrichment["sentiment"], "positive")
         self.assertEqual(enrichment["maturity"], "beta")
         self.assertEqual(len(enrichment["related_articles"]), 1)
+        # Verify processed_items audit update scopes by both item_id and snapshot_date
+        eq_calls = [
+            call.args
+            for call in tables["processed_items"].update.return_value.eq.call_args_list
+        ]
+        nested_eq_calls = [
+            call.args
+            for call in tables["processed_items"].update.return_value.eq.return_value.eq.call_args_list
+        ]
+        self.assertIn(("item_id", "item-1"), eq_calls)
+        self.assertIn(("snapshot_date", "2026-12-06"), nested_eq_calls)
+
+    def test_apply_tag_slots_replaces_distinct_non_protected_slots_and_attaches_enrichment(self):
+        from pipeline.config_loader import TagSlotConfig
+        from stages.rank import _apply_tag_slots, _build_display_row
+
+        def make_item(iid: str, title: str):
+            return {
+                "item_id": iid,
+                "source_name": "HN",
+                "content_type": "news",
+                "original_url": f"https://example.com/{iid}",
+                "processed_title": title,
+                "summary": title,
+                "aha_index": 0.7,
+                "extra": {},
+            }
+
+        display_rows = [
+            _build_display_row(make_item("keep-1", "Protected"), 1, "2026-12-06"),
+            _build_display_row(make_item("drop-1", "Drop 1"), 2, "2026-12-06"),
+            _build_display_row(make_item("drop-2", "Drop 2"), 3, "2026-12-06"),
+        ]
+        all_records = [
+            {"item": make_item("keep-1", "Protected"), "ai_score": 95, "tags": []},
+            {"item": make_item("drop-1", "Drop 1"), "ai_score": 60, "tags": []},
+            {"item": make_item("drop-2", "Drop 2"), "ai_score": 55, "tags": []},
+            {"item": make_item("promo-1", "Promo 1"), "ai_score": 80, "tags": ["AI"]},
+            {"item": make_item("promo-2", "Promo 2"), "ai_score": 78, "tags": ["AI"]},
+        ]
+        enrichment_map = {
+            "promo-1": {"comments": {"sentiment": "positive", "comment_count": 5}},
+        }
+        updated = _apply_tag_slots(
+            display_rows,
+            all_records,
+            [TagSlotConfig(tag_name="AI", max_slots=2, min_score=70)],
+            "2026-12-06",
+            enrichment_map=enrichment_map,
+            protected_ids={"keep-1"},
+        )
+        ids = [r["processed_item_id"] for r in updated]
+        self.assertEqual(ids[0], "keep-1")
+        self.assertIn("promo-1", ids)
+        self.assertIn("promo-2", ids)
+        self.assertEqual(len(set(ids)), 3)
+        promo1_row = next(r for r in updated if r["processed_item_id"] == "promo-1")
+        self.assertEqual(promo1_row["extra"]["enrichment"]["sentiment"], "positive")
+
+    def test_table_names_explicit_empty_suffix_ignores_env(self):
+        from infra.db import item_enrichments_table, table_names
+
+        with patch.dict("os.environ", {"TABLE_SUFFIX": "_test"}):
+            self.assertEqual(table_names("")[0], "raw_items")
+            self.assertEqual(item_enrichments_table(""), "item_enrichments")
+            self.assertEqual(table_names()[0], "raw_items_test")
+            self.assertEqual(item_enrichments_table(), "item_enrichments_test")
 
 
 if __name__ == "__main__":

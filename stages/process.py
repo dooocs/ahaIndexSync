@@ -39,7 +39,7 @@ def _process_item(item: RawItem, content: ContentRecord, config: PipelineConfig,
             return False, item.title
 
         display_metrics = build_display_metrics(item, config.display_metrics or None)
-        upsert_processed_item(item, ai_data, display_metrics, processed_table)
+        upsert_processed_item(item, ai_data, display_metrics, processed_table, snapshot_date=snapshot_date)
         return True, item.title
 
     except Exception as e:

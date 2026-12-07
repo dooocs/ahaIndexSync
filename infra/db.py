@@ -47,21 +47,31 @@ def get_supabase() -> Client:
 supabase = None
 
 
-def table_names(suffix: str = "") -> tuple[str, str, str, str]:
+def table_names(suffix: str | None = None) -> tuple[str, str, str, str]:
     """返回 (raw_items, processed_items, display_items, items_content) 表名。"""
-    s = suffix or os.getenv("TABLE_SUFFIX", "")
+    s = os.getenv("TABLE_SUFFIX", "") if suffix is None else suffix
     return f"raw_items{s}", f"processed_items{s}", f"display_items{s}", f"items_content{s}"
 
 
-def item_enrichments_table(suffix: str = "") -> str:
+def item_enrichments_table(suffix: str | None = None) -> str:
     """返回 item_enrichments 表名；suffix='_test' 时使用测试表。"""
-    s = suffix or os.getenv("TABLE_SUFFIX", "")
+    s = os.getenv("TABLE_SUFFIX", "") if suffix is None else suffix
     return f"item_enrichments{s}"
 
 
 _suffix = os.getenv("TABLE_SUFFIX", "")
 RAW_TABLE, PROCESSED_TABLE, DISPLAY_TABLE, CONTENT_TABLE = table_names(_suffix)
 ITEM_ENRICHMENTS_TABLE = item_enrichments_table(_suffix)
+
+
+def _clamp_aha_index(value) -> float:
+    if value is None:
+        return 0.5
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return 0.5
+    return max(0.0, min(1.0, num))
 
 
 # ── 写入 ───────────────────────────────────────────────────────
@@ -74,12 +84,18 @@ def upsert_raw_item(item: RawItem, raw_table: str | None = None) -> None:
         raise Exception(f"upsert_raw_item 失败: {item.title}")
 
 
-def upsert_processed_item(item: RawItem, ai_data: dict, display_metrics: dict, processed_table: str | None = None) -> None:
+def upsert_processed_item(
+    item: RawItem,
+    ai_data: dict,
+    display_metrics: dict,
+    processed_table: str | None = None,
+    snapshot_date: str | None = None,
+) -> None:
     sb = get_supabase()
     tbl = processed_table or PROCESSED_TABLE
     result = sb.table(tbl).upsert({
         "item_id": item.id,
-        "snapshot_date": get_today_str(),
+        "snapshot_date": snapshot_date or get_today_str(),
         "raw_title": item.title,
         "original_url": item.original_url,
         "source_name": item.source_name,
@@ -92,7 +108,7 @@ def upsert_processed_item(item: RawItem, ai_data: dict, display_metrics: dict, p
         "category": ai_data.get("category"),
         "tags": ai_data.get("tags", []),
         "keywords": ai_data.get("keywords", []),
-        "aha_index": float(ai_data.get("aha_index", 0.5)),
+        "aha_index": _clamp_aha_index(ai_data.get("aha_index", 0.5)),
         "expert_insight": ai_data.get("expert_insight"),
         "display_metrics": display_metrics,
         "extra": item.extra,

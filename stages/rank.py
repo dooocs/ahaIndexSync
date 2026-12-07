@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from supabase import Client
 from pipeline.config_loader import PipelineConfig, RankGroupConfig, TagSlotConfig
 from infra.db import table_names, item_enrichments_table
-from infra.llm import _model_extra_body, _handle_invalid_temperature, make_llm_client
+from infra.llm import _model_extra_body, _handle_invalid_temperature, _resolve_temperature, make_llm_client
 from infra.time_utils import today_str
 
 def _is_valid_display_row(row: dict) -> bool:
@@ -24,14 +24,15 @@ def _is_valid_display_row(row: dict) -> bool:
         try:
             aha_f = float(aha)
         except (TypeError, ValueError):
-            print(f"  ⚠️ 跳过 row：aha_index 非数值 ({aha!r}) - {row.get('title')!r}")
+            print(f"  ⚠️ 跳过 row：aha_index 非数值 ({aha!r}) - {row.get('processed_title')!r}")
             return False
         if not (0.0 <= aha_f <= 1.0):
-            print(f"  ⚠️ 跳过 row：aha_index 越界 ({aha_f}) - {row.get('title')!r}")
+            print(f"  ⚠️ 跳过 row：aha_index 越界 ({aha_f}) - {row.get('processed_title')!r}")
             return False
     return True
     
 def _build_display_row(item: dict, rank: int, today: str) -> dict:
+    extra = dict(item.get("extra")) if isinstance(item.get("extra"), dict) else {}
     return {
         "processed_item_id": item["item_id"],
         "snapshot_date": today,
@@ -48,10 +49,39 @@ def _build_display_row(item: dict, rank: int, today: str) -> dict:
         "expert_insight": item.get("expert_insight"),
         "display_metrics": item.get("display_metrics"),
         "raw_metrics": item.get("raw_metrics"),
-        "extra": item.get("extra"),
+        "extra": extra,
         "rank": rank,
         "model": item.get("model"),
     }
+
+
+def _attach_enrichment(row: dict, enrichment_map: dict[str, dict[str, dict]] | None) -> None:
+    if not enrichment_map:
+        return
+    enrich = enrichment_map.get(row["processed_item_id"]) or {}
+    enrichment = {}
+    comments = enrich.get("comments")
+    if comments:
+        enrichment["sentiment"] = comments.get("sentiment")
+        enrichment["comment_count"] = comments.get("comment_count")
+        enrichment["core_debate"] = comments.get("core_debate")
+        enrichment["top_insights"] = comments.get("top_insights")
+        enrichment["top_comments_raw"] = comments.get("top_comments_raw")
+        enrichment["alternatives"] = comments.get("alternatives")
+    eco = enrich.get("ecosystem")
+    if eco:
+        enrichment["maturity"] = eco.get("maturity")
+        enrichment["ecosystem_position"] = eco.get("ecosystem_position")
+        enrichment["unique_value"] = eco.get("unique_value")
+        enrichment["competitors"] = eco.get("competitors")
+    web = enrich.get("web_context")
+    if web:
+        enrichment["related_articles"] = web.get("related_articles")
+        enrichment["key_discussions"] = web.get("key_discussions")
+    if enrichment:
+        if not isinstance(row.get("extra"), dict):
+            row["extra"] = {}
+        row["extra"]["enrichment"] = enrichment
 
 
 def _fetch_enrichment_map(sb: Client, item_ids: list[str], today: str, suffix: str = "") -> dict[str, dict[str, dict]]:
@@ -257,15 +287,16 @@ def _score_batch_with_llm(
     )
 
     client = make_llm_client(prompt_cfg.model_base_url, api_key)
-    temperature = prompt_cfg.temperature
+    temperature = _resolve_temperature(prompt_cfg.model, prompt_cfg.temperature)
     extra_body = _model_extra_body(prompt_cfg.model)
     messages = [
         {"role": "system", "content": system_cfg.template if system_cfg else "You are a JSON-only scorer."},
         {"role": "user", "content": prompt},
     ]
 
-    max_attempts = prompt_cfg.max_retries if hasattr(prompt_cfg, 'max_retries') else 2
-    for attempt in range(max_attempts):
+    max_attempts = max(1, prompt_cfg.max_retries if hasattr(prompt_cfg, 'max_retries') else 2)
+    attempt = 0
+    while attempt < max_attempts:
         try:
             response = client.chat.completions.create(
                 messages=messages,
@@ -302,6 +333,7 @@ def _score_batch_with_llm(
                 wait = 2 ** (attempt + 2)
                 print(f"  ⏳ 限流，{wait}s 后重试 ({attempt + 1}/{max_attempts})")
                 time.sleep(wait)
+                attempt += 1
                 continue
 
             if is_content_filter:
@@ -367,32 +399,73 @@ def _ai_score(
     return selected, all_records
 
 
-def _apply_tag_slots(display_rows, all_records, tag_slots: list[TagSlotConfig], today: str) -> list[dict]:
+def _apply_tag_slots(
+    display_rows: list[dict],
+    all_records: list[dict],
+    tag_slots: list[TagSlotConfig],
+    today: str,
+    enrichment_map: dict[str, dict[str, dict]] | None = None,
+    protected_ids: set[str] | None = None,
+) -> list[dict]:
     selected_ids = {r["processed_item_id"] for r in display_rows}
-    selected_tags = {}
-    for rec in all_records:
-        if rec.get("item", {}).get("item_id") in selected_ids:
-            for tag in rec.get("tags", []):
-                selected_tags[tag] = selected_tags.get(tag, 0) + 1
+    protected = set(protected_ids or ())
+    promoted_ids: set[str] = set()
+    tags_by_id: dict[str, list[str]] = {
+        rec["item"]["item_id"]: list(rec.get("tags", []))
+        for rec in all_records
+        if rec.get("item", {}).get("item_id")
+    }
+    selected_tags: dict[str, int] = {}
+    for item_id in selected_ids:
+        for tag in tags_by_id.get(item_id, []):
+            selected_tags[tag] = selected_tags.get(tag, 0) + 1
+
+    def _find_replace_index() -> int | None:
+        # Prefer replacing the lowest-ranked non-promoted, non-protected (non-must_include) row.
+        for idx in range(len(display_rows) - 1, -1, -1):
+            pid = display_rows[idx]["processed_item_id"]
+            if pid not in promoted_ids and pid not in protected:
+                return idx
+        # Fall back to any non-promoted row if all rows are protected.
+        for idx in range(len(display_rows) - 1, -1, -1):
+            pid = display_rows[idx]["processed_item_id"]
+            if pid not in promoted_ids:
+                return idx
+        return None
 
     for ts in tag_slots:
         current = selected_tags.get(ts.tag_name, 0)
         if current >= ts.max_slots:
             continue
-        tag_candidates = [a for a in all_records if ts.tag_name in a.get("tags", []) and a.get("item", {}).get("item_id") not in selected_ids and (a.get("ai_score") or 0) >= ts.min_score]
+        tag_candidates = [
+            a for a in all_records
+            if ts.tag_name in a.get("tags", [])
+            and a.get("item", {}).get("item_id") not in selected_ids
+            and (a.get("ai_score") or 0) >= ts.min_score
+        ]
         tag_candidates.sort(key=lambda a: a.get("ai_score", 0), reverse=True)
         need = ts.max_slots - current
         for tc in tag_candidates[:need]:
-            if not display_rows:
+            replace_idx = _find_replace_index()
+            if replace_idx is None:
                 break
-            replaced = display_rows.pop()
+            replaced = display_rows[replace_idx]
+            replaced_id = replaced["processed_item_id"]
             item = tc["item"]
             new_row = _build_display_row(item, replaced["rank"], today)
             ai_score = tc.get("ai_score")
             if ai_score is not None:
                 new_row["aha_index"] = round(max(0.0, min(1.0, ai_score / 100)), 2)
-            display_rows.append(new_row)
+            _attach_enrichment(new_row, enrichment_map)
+
+            display_rows[replace_idx] = new_row
+            selected_ids.discard(replaced_id)
+            for tag in tags_by_id.get(replaced_id, []):
+                selected_tags[tag] = max(0, selected_tags.get(tag, 0) - 1)
             selected_ids.add(item["item_id"])
+            promoted_ids.add(item["item_id"])
+            for tag in tc.get("tags", []):
+                selected_tags[tag] = selected_tags.get(tag, 0) + 1
             print(f"  🏷️ [{ts.tag_name}] 保底替换: {item.get('processed_title', '')[:40]}")
     return display_rows
 
@@ -434,11 +507,9 @@ def run_rank(
     for item in data:
         source_map.setdefault(item["source_name"], []).append(item)
 
-    sb.table(display_table).delete().eq("snapshot_date", today).execute()
-    print(f"🗑️ 已清除今日旧 display 数据\n")
-
     all_records = []
     audit_updates = []
+    protected_ids: set[str] = set()
     rank = 1
     display_rows = []
 
@@ -467,37 +538,22 @@ def run_rank(
             if ai_score is not None:
                 row["aha_index"] = round(max(0.0, min(1.0, ai_score / 100)), 2)
 
-            # 注入 enrichment 数据到 extra
-            enrich = enrichment_map.get(item["item_id"]) or {}
-            enrichment = {}
-            comments = enrich.get("comments")
-            if comments:
-                enrichment["sentiment"] = comments.get("sentiment")
-                enrichment["comment_count"] = comments.get("comment_count")
-                enrichment["core_debate"] = comments.get("core_debate")
-                enrichment["top_insights"] = comments.get("top_insights")
-                enrichment["top_comments_raw"] = comments.get("top_comments_raw")
-                enrichment["alternatives"] = comments.get("alternatives")
-            eco = enrich.get("ecosystem")
-            if eco:
-                enrichment["maturity"] = eco.get("maturity")
-                enrichment["ecosystem_position"] = eco.get("ecosystem_position")
-                enrichment["unique_value"] = eco.get("unique_value")
-                enrichment["competitors"] = eco.get("competitors")
-            web = enrich.get("web_context")
-            if web:
-                enrichment["related_articles"] = web.get("related_articles")
-                enrichment["key_discussions"] = web.get("key_discussions")
-            if enrichment:
-                if not isinstance(row.get("extra"), dict):
-                    row["extra"] = {}
-                row["extra"]["enrichment"] = enrichment
+            _attach_enrichment(row, enrichment_map)
 
+            if group_cfg.must_include:
+                protected_ids.add(item["item_id"])
             display_rows.append(row)
             rank += 1
 
     if all_records and config.tag_slots:
-        display_rows = _apply_tag_slots(display_rows, all_records, config.tag_slots, today)
+        display_rows = _apply_tag_slots(
+            display_rows,
+            all_records,
+            config.tag_slots,
+            today,
+            enrichment_map=enrichment_map,
+            protected_ids=protected_ids,
+        )
 
     if display_rows:
         before = len(display_rows)
@@ -505,12 +561,16 @@ def run_rank(
         skipped = before - len(display_rows)
         if skipped:
             print(f"  🛡️ 防御性过滤：跳过 {skipped}/{before} 条违反约束的 row")
-        if display_rows:
-            sb.table(display_table).insert(display_rows).execute()
+
+    if display_rows:
+        # Delete previous edition rows only after scoring & validation succeeded.
+        sb.table(display_table).delete().eq("snapshot_date", today).execute()
+        print(f"🗑️ 已清除今日旧 display 数据\n")
+        sb.table(display_table).insert(display_rows).execute()
 
     for item_id, update_data in audit_updates:
         try:
-            sb.table(processed_table).update(update_data).eq("item_id", item_id).execute()
+            sb.table(processed_table).update(update_data).eq("item_id", item_id).eq("snapshot_date", today).execute()
         except Exception as e:
             print(f"  ⚠️ 回写审计失败 {item_id}: {e}")
 
