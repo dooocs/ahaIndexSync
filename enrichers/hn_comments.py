@@ -6,9 +6,8 @@ import json
 import time
 
 
-from enrichers.base import BaseEnricher, EnrichmentResult, SubjectCandidate
+from enrichers.base import BaseEnricher, EnrichmentResult
 from enrichers.registry import register
-from enrichers._utils import github_slug
 from infra.llm import call_llm
 
 def _strip_html(text: str) -> str:
@@ -72,7 +71,6 @@ class HNCommentsEnricher(BaseEnricher):
                     ],
                     "llm_skipped": True,
                 },
-                subject_candidates=[],
             )
 
         prompt = prompt_cfg.render(
@@ -86,32 +84,6 @@ class HNCommentsEnricher(BaseEnricher):
             return None
 
         alternative_repos = ai.get("alternative_repos") or []
-        subject_candidates: list[SubjectCandidate] = []
-        seen_slugs: set[str] = set()
-        for full in alternative_repos:
-            if not isinstance(full, str) or "/" not in full:
-                continue
-            full = full.strip().strip("/")
-            parts = full.split("/")
-            if len(parts) < 2:
-                continue
-            owner, repo = parts[0], parts[1]
-            if not owner or not repo:
-                continue
-            slug = github_slug(owner, repo)
-            if slug in seen_slugs:
-                continue
-            seen_slugs.add(slug)
-            subject_candidates.append(SubjectCandidate(
-                slug=slug,
-                type="project",
-                display_name=f"{owner}/{repo}",
-                description=f"HN 评论中提到的替代方案（{item.get('processed_title', '')[:30]}）",
-                metadata={"repo_full_name": f"{owner}/{repo}"},
-                role="mentioned",
-                context="HN 评论提及",
-            ))
-
         data = {
             "hn_id": hn_id,
             "comment_count": len(comments),
@@ -134,5 +106,4 @@ class HNCommentsEnricher(BaseEnricher):
             enrichment_type=self.enrichment_type,
             enricher_name=self.name,
             data=data,
-            subject_candidates=subject_candidates,
         )

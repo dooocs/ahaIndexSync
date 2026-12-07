@@ -5,12 +5,11 @@ from __future__ import annotations
 import os
 import json
 import time
-from datetime import date, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from supabase import Client
 from pipeline.config_loader import PipelineConfig, RankGroupConfig, TagSlotConfig
-from infra.db import table_names, enrich_table_names
+from infra.db import table_names, item_enrichments_table
 from infra.llm import _model_extra_body, _handle_invalid_temperature, make_llm_client
 from infra.time_utils import today_str
 
@@ -59,7 +58,7 @@ def _fetch_enrichment_map(sb: Client, item_ids: list[str], today: str, suffix: s
     """按 item_id 聚合当天 enrichment：{item_id: {enrichment_type: data}}"""
     if not item_ids:
         return {}
-    ie_table, _, _, _ = enrich_table_names(suffix)
+    ie_table = item_enrichments_table(suffix)
     out: dict[str, dict[str, dict]] = {}
     batch_size = 200
     for i in range(0, len(item_ids), batch_size):
@@ -82,100 +81,10 @@ def _fetch_enrichment_map(sb: Client, item_ids: list[str], today: str, suffix: s
     return out
 
 
-def _fetch_subject_history(sb: Client, item_ids: list[str], today: str, suffix: str = "") -> dict[str, list[dict]]:
-    """查今日每条 item 绑定的 subject 及其最近 90 天历史轨迹。返回 item_id → 历史摘要列表。"""
-    if not item_ids:
-        return {}
-    _, subjects_table, subject_mentions_table, _ = enrich_table_names(suffix)
-    try:
-        today_mentions = (
-            sb.table(subject_mentions_table)
-            .select("item_id, subject_id")
-            .eq("snapshot_date", today)
-            .in_("item_id", item_ids)
-            .execute()
-            .data
-            or []
-        )
-    except Exception as e:
-        print(f"  ⚠️ 读取 {subject_mentions_table} 失败: {e}")
-        return {}
-
-    if not today_mentions:
-        return {}
-
-    item_to_subjects: dict[str, list[str]] = {}
-    all_subject_ids: set[str] = set()
-    for m in today_mentions:
-        item_to_subjects.setdefault(m["item_id"], []).append(m["subject_id"])
-        all_subject_ids.add(m["subject_id"])
-
-    if not all_subject_ids:
-        return {}
-
-    try:
-        subjects = (
-            sb.table(subjects_table)
-            .select("id, slug, display_name, mention_count, first_seen_at, last_seen_at")
-            .in_("id", list(all_subject_ids))
-            .execute()
-            .data
-            or []
-        )
-    except Exception as e:
-        print(f"  ⚠️ 读取 {subjects_table} 失败: {e}")
-        subjects = []
-    subj_map = {s["id"]: s for s in subjects}
-
-    cutoff = (date.fromisoformat(today) - timedelta(days=90)).isoformat()
-    try:
-        history = (
-            sb.table(subject_mentions_table)
-            .select("subject_id, snapshot_date, source_name, score")
-            .in_("subject_id", list(all_subject_ids))
-            .gte("snapshot_date", cutoff)
-            .lt("snapshot_date", today)
-            .execute()
-            .data
-            or []
-        )
-    except Exception as e:
-        print(f"  ⚠️ 读取 subject 历史 mentions 失败: {e}")
-        history = []
-
-    hist_map: dict[str, list[dict]] = {}
-    for h in history:
-        hist_map.setdefault(h["subject_id"], []).append(h)
-
-    out: dict[str, list[dict]] = {}
-    for item_id, subject_ids in item_to_subjects.items():
-        buckets: list[dict] = []
-        for sid in subject_ids:
-            s = subj_map.get(sid)
-            if not s:
-                continue
-            hs = hist_map.get(sid, [])
-            buckets.append({
-                "slug": s["slug"],
-                "display_name": s["display_name"],
-                "first_seen_at": s.get("first_seen_at"),
-                "mention_count": s.get("mention_count") or 0,
-                "history": sorted(
-                    [{"date": h["snapshot_date"], "source": h.get("source_name"), "score": h.get("score")} for h in hs],
-                    key=lambda x: x["date"],
-                    reverse=True,
-                )[:5],
-            })
-        if buckets:
-            out[item_id] = buckets
-    return out
-
-
 def _format_enrichment_hint(
     enrich_by_type: dict[str, dict],
-    subject_history: list[dict],
 ) -> list[str]:
-    """把 enrichment + subject 历史拼成几行 hint。没有就返回空列表。"""
+    """把 enrichment 拼成几行 hint。没有就返回空列表。"""
     lines: list[str] = []
 
     comments = enrich_by_type.get("comments")
@@ -234,34 +143,6 @@ def _format_enrichment_hint(
         if isinstance(maturity, str) and maturity:
             lines.append(f"成熟度:{maturity}")
 
-    cross = enrich_by_type.get("cross_reference")
-    if cross and cross.get("subject_known"):
-        first = cross.get("first_seen_at")
-        total = cross.get("total_mention_count") or 0
-        hist_cnt = len(cross.get("historical_mentions") or [])
-        trend = cross.get("trend")
-        bits = []
-        if first:
-            bits.append(f"首次出现 {first}")
-        if total:
-            bits.append(f"累计被提及 {total} 次")
-        if hist_cnt:
-            bits.append(f"近 90 天 {hist_cnt} 次")
-        if trend and trend != "new":
-            bits.append(f"趋势:{trend}")
-        if bits:
-            lines.append("历史:" + "，".join(bits))
-
-    if subject_history:
-        samples = []
-        for s in subject_history[:2]:
-            hist = s.get("history") or []
-            if hist:
-                recent = hist[0]
-                samples.append(f"{s['display_name']} 最近见于 {recent['date']}({recent.get('source') or '?'})")
-        if samples and not any(l.startswith("历史:") for l in lines):
-            lines.append("历史:" + "；".join(samples))
-
     return lines
 
 
@@ -298,7 +179,6 @@ def _candidate_block(
     i: int,
     c: dict,
     enrichment_map: dict[str, dict[str, dict]],
-    subject_history_map: dict[str, list[dict]],
 ) -> str:
     item_id = c.get("item_id")
     lines = [
@@ -309,8 +189,7 @@ def _candidate_block(
         f"参考指标:{_fmt_metrics(c.get('raw_metrics'))}",
     ]
     enrich = enrichment_map.get(item_id) or {}
-    history = subject_history_map.get(item_id) or []
-    for hint in _format_enrichment_hint(enrich, history):
+    for hint in _format_enrichment_hint(enrich):
         lines.append(hint)
     return "\n".join(lines)
 
@@ -356,7 +235,6 @@ def _score_batch_with_llm(
     config: PipelineConfig,
     api_key: str,
     enrichment_map: dict[str, dict[str, dict]],
-    subject_history_map: dict[str, list[dict]],
     batch_label: str,
 ) -> list[dict]:
     """对一小批候选调 LLM 打分，返回 records。LLM 失败时返回 aha_index 降级 records。"""
@@ -366,7 +244,7 @@ def _score_batch_with_llm(
     system_cfg = config.get_prompt("rank_system")
 
     candidate_text = "\n\n".join(
-        _candidate_block(i, c, enrichment_map, subject_history_map)
+        _candidate_block(i, c, enrichment_map)
         for i, c in enumerate(candidates)
     )
 
@@ -442,7 +320,6 @@ def _ai_score(
     config: PipelineConfig,
     api_key: str,
     enrichment_map: dict[str, dict[str, dict]],
-    subject_history_map: dict[str, list[dict]],
 ) -> tuple[list[dict], list[dict]]:
     prompt_cfg = config.get_prompt("rank_candidate")
     if not api_key or not candidates or not prompt_cfg:
@@ -470,7 +347,7 @@ def _ai_score(
     for bi, batch in enumerate(batches):
         label = f"batch{bi+1}/{len(batches)}"
         batch_records = _score_batch_with_llm(
-            batch, group, config, api_key, enrichment_map, subject_history_map, label,
+            batch, group, config, api_key, enrichment_map, label,
         )
         all_records.extend(batch_records)
 
@@ -550,9 +427,8 @@ def run_rank(
 
     item_ids = [d["item_id"] for d in data]
     enrichment_map = _fetch_enrichment_map(sb, item_ids, today, table_suffix)
-    subject_history_map = _fetch_subject_history(sb, item_ids, today, table_suffix)
-    if enrichment_map or subject_history_map:
-        print(f"🧩 enrichment 命中 {len(enrichment_map)} 条，subject 历史 {len(subject_history_map)} 条")
+    if enrichment_map:
+        print(f"🧩 enrichment 命中 {len(enrichment_map)} 条")
 
     source_map: dict[str, list[dict]] = {}
     for item in data:
@@ -576,7 +452,7 @@ def run_rank(
         print(f"  [{group_cfg.group_name}] {len(group_candidates)} 条候选 → AI 打分:")
         selected, records = _ai_score(
             group_candidates, group_cfg.group_name, group_cfg.limit,
-            config, api_key, enrichment_map, subject_history_map,
+            config, api_key, enrichment_map,
         )
         all_records.extend(records)
 
