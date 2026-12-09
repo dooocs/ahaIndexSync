@@ -481,7 +481,7 @@ def run_rank(
       - 若为 None，退化为从 processed_items 读取并做基本去重，保证向后兼容。
     """
     _, processed_table, display_table, _ = table_names(table_suffix)
-    api_key = os.getenv("KIMI_API_KEY", "")
+    api_key = os.getenv("DEEPSEEK_API_KEY", "")
     today = today_str()
 
     if candidates is None:

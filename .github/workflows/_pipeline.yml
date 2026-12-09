@@ -38,7 +38,7 @@ jobs:
           TZ: Asia/Shanghai
           SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
-          KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           TABLE_SUFFIX: ${{ inputs.table_suffix }}
           RUN_MODE: ${{ inputs.run_mode }}
           OCTOPUS_WAIT_SECONDS: ${{ github.event_name == 'schedule' && '6000' || '0' }}
@@ -47,6 +47,10 @@ jobs:
         run: |
           [[ "$SUPABASE_URL" == "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net" ]]
           [[ -n "$SUPABASE_SERVICE_ROLE_KEY" ]]
+          if [[ "$CHECK_INPUT" != "true" && -z "$DEEPSEEK_API_KEY" ]]; then
+            echo "::error::Configure the DEEPSEEK_API_KEY Actions secret to run the pipeline."
+            exit 1
+          fi
           args=(--mode "$RUN_MODE")
           if [[ "$CHECK_INPUT" == "true" ]]; then args+=(--check-input); fi
           if [[ -n "$TABLE_SUFFIX" ]]; then args+=(--suffix "$TABLE_SUFFIX"); fi

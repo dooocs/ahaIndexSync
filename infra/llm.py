@@ -6,7 +6,7 @@ import re
 import threading
 import time
 from openai import OpenAI
-from pipeline.config_loader import PromptConfig
+from pipeline.config_loader import DEEPSEEK_BASE_URL, PromptConfig
 
 # 单次 LLM 请求超时（秒）与 SDK 内部重试次数。openai SDK 默认 600s × 3 次，
 # 上游不响应时单条 item 最多卡 30 分钟。
@@ -15,6 +15,8 @@ LLM_SDK_MAX_RETRIES = 1
 
 
 def make_llm_client(base_url: str, api_key: str, timeout: float = LLM_REQUEST_TIMEOUT_S) -> OpenAI:
+    if base_url.rstrip("/") not in (DEEPSEEK_BASE_URL, f"{DEEPSEEK_BASE_URL}/v1"):
+        raise ValueError("prompt_templates.model_base_url must point to the official DeepSeek API")
     return OpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=LLM_SDK_MAX_RETRIES)
 
 
@@ -67,12 +69,8 @@ def _handle_invalid_temperature(model: str, temperature: float, err_str: str) ->
 
 
 def _model_extra_body(model: str) -> dict:
-    """
-    为特定模型注入额外参数。kimi-k2.5 / kimi-k2.6 默认开启 thinking，
-    会往输出里掺 reasoning 内容，破坏 response_format=json_object 解析，
-    必须显式关闭。
-    """
-    if model.startswith("kimi-k2.5") or model.startswith("kimi-k2.6"):
+    """日报的结构化任务和归档摘要使用非思考模式。"""
+    if model == "deepseek-flash" or model.startswith(("kimi-k2.5", "kimi-k2.6")):
         return {"thinking": {"type": "disabled"}}
     return {}
 

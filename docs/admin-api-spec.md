@@ -131,8 +131,8 @@
 | `name` | TEXT | ✅ | 唯一标识名 | Input（不可重复） |
 | `stage` | TEXT | ✅ | 所属阶段 | Select: `process` / `rank` / `archive` |
 | `template` | TEXT | ✅ | Prompt 文本，支持 `{variable}` 占位符 | Textarea / Code Editor（大文本） |
-| `model` | TEXT | ✅ | LLM 模型名 | Input，默认 `kimi-k2.5` |
-| `model_base_url` | TEXT | ✅ | API Base URL | Input，默认 `https://api.moonshot.cn/v1` |
+| `model` | TEXT | ✅ | LLM 模型名 | Input，日报使用 `deepseek-flash` |
+| `model_base_url` | TEXT | ✅ | API Base URL | Input，日报使用 `https://api.deepseek.com` |
 | `temperature` | FLOAT | ✅ | 温度参数 | NumberInput (0-2)，默认 0.3 |
 | `max_retries` | INT | ✅ | 最大重试次数 | NumberInput，默认 3 |
 | `request_interval` | FLOAT | ✅ | 请求间隔秒数 | NumberInput，默认 0.5 |

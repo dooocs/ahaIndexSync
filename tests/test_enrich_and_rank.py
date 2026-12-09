@@ -63,7 +63,7 @@ class EnrichAndRankTests(unittest.TestCase):
             },
         ]
 
-        with patch("stages.enrich.today_str", return_value="2026-12-06"), patch.dict("os.environ", {"KIMI_API_KEY": ""}):
+        with patch("stages.enrich.today_str", return_value="2026-12-06"), patch.dict("os.environ", {"DEEPSEEK_API_KEY": ""}):
             stats = run_enrich(sb, config, items, table_suffix="_test")
 
         self.assertEqual(stats["enrichments_written"], 3)
@@ -136,7 +136,7 @@ class EnrichAndRankTests(unittest.TestCase):
             }
         ]
 
-        with patch("stages.rank.today_str", return_value="2026-12-06"), patch.dict("os.environ", {"KIMI_API_KEY": ""}):
+        with patch("stages.rank.today_str", return_value="2026-12-06"), patch.dict("os.environ", {"DEEPSEEK_API_KEY": ""}):
             result = run_rank(sb, config, table_suffix="", candidates=candidates)
 
         self.assertEqual(result["display_count"], 1)

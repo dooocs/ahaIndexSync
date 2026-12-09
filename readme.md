@@ -22,6 +22,8 @@ ahaIndexSync 是 Octopus 的 AI 日报消费者。Octopus 采集来源、正文�
 | `pipeline_runs` | Pipeline 执行记录 |
 | `item_enrichments` | 第二层增厚数据（HN 评论 / GitHub 生态 / Web 搜索） |
 
+Process、Enrich、Rank 和月度归档摘要使用 DeepSeek V4.1 Flash。在 GitHub Actions 的 Repository secrets 中设置 `DEEPSEEK_API_KEY`，本地运行使用同名环境变量。启用模板的 `model` 填 `deepseek-flash`，`model_base_url` 填 `https://api.deepseek.com`。
+
 ### Enrich 相关参数（`pipeline_params`）
 
 | key | 默认 | 说明 |
