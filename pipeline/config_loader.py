@@ -12,6 +12,9 @@ from typing import Any, Callable
 from supabase import Client
 
 
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+
+
 @dataclass
 class PromptConfig:
     name: str
@@ -106,7 +109,7 @@ def load_config(sb: Client) -> PipelineConfig:
     cfg.prompts = {
         r["name"]: PromptConfig(
             name=r["name"], stage=r["stage"], template=r["template"],
-            model=r["model"], model_base_url=r.get("model_base_url", "https://api.moonshot.cn/v1"),
+            model=r["model"], model_base_url=r.get("model_base_url", DEEPSEEK_BASE_URL),
             temperature=r["temperature"], max_retries=r["max_retries"],
             request_interval=r["request_interval"], version=r["version"],
         )

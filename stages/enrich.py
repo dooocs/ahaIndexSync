@@ -105,7 +105,7 @@ def run_enrich(
         print("✅ 无候选 item，Enrich 阶段跳过")
         return {"skipped": True}
 
-    api_key = os.getenv("KIMI_API_KEY", "")
+    api_key = os.getenv("DEEPSEEK_API_KEY", "")
     timeout_s = int(config.get_param("enrich_timeout", 3600))
     max_workers = int(config.get_param("enrich_max_workers", 5))
     snapshot_date = today_str()

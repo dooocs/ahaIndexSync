@@ -50,7 +50,7 @@ def _process_item(item: RawItem, content: ContentRecord, config: PipelineConfig,
 def run_process(sb: Client, config: PipelineConfig, table_suffix: str = "", snapshot_date: str | None = None,
                 input_ids: set[str] | None = None) -> dict:
     raw_table, processed_table, _, content_table = table_names(table_suffix)
-    api_key = os.getenv("KIMI_API_KEY", "")
+    api_key = os.getenv("DEEPSEEK_API_KEY", "")
     max_workers = int(config.get_param("process_max_workers", 3))
     fetch_window = int(config.get_param("fetch_window_hours", 24))
 

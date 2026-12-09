@@ -173,7 +173,7 @@ def _generate_monthly(sb: Client, today: datetime.date, config: PipelineConfig) 
 
 
 def _generate_summary(top_stories: list[str], year: int, month: int, avg_score: float, config: PipelineConfig) -> str | None:
-    api_key = os.environ.get('KIMI_API_KEY')
+    api_key = os.environ.get('DEEPSEEK_API_KEY')
     if not api_key:
         return None
 
