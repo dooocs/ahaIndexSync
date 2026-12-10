@@ -2,13 +2,27 @@
 create role anon;
 create role authenticated;
 create role service_role bypassrls;
-create table display_items(snapshot_date date, processed_item_id text);
+create schema auth;
+create table auth.users(id uuid primary key, email text, email_confirmed_at timestamptz, is_anonymous boolean, banned_until timestamptz);
+create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+create table site_owner(singleton boolean primary key, user_id uuid);
+insert into auth.users values ('00000000-0000-0000-0000-000000000001','szqsunny@outlook.com',now(),false,null);
+insert into site_owner select true, id from auth.users;
+create table display_items(snapshot_date date, processed_item_id text, processed_title text);
 grant select on display_items to service_role;
 \ir ../../supabase/migrations/20261210063627_search_console_page_performance.sql
 
 insert into display_items
-select (now() at time zone 'America/Los_Angeles')::date - 1, id
+select (now() at time zone 'America/Los_Angeles')::date - 1, id, 'Story ' || id
 from unnest(array['winner','quiet','deep','new']) id;
+set role authenticated;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+do $$
+declare r jsonb := public.gsc_owner_page_report('yesterday','all',1);
+begin
+  assert r->>'day_state' = 'pending' and r->'rows' = '[]' and r#>'{totals,clicks}' = 'null';
+end $$;
+reset role;
 set role service_role;
 do $$
 declare
@@ -45,4 +59,43 @@ begin
   assert not has_table_privilege('anon','gsc_page_daily','select');
   assert not has_table_privilege('authenticated','gsc_yesterday_report','select');
   assert not has_function_privilege('anon','save_gsc_day(date,text,timestamptz,jsonb)','execute');
+end $$;
+
+reset role;
+set role authenticated;
+do $$
+declare
+  r jsonb := public.gsc_owner_page_report('28d','good',1);
+  d jsonb := public.gsc_owner_page_report('yesterday','all',1);
+begin
+  assert (r->>'final_days')::int = 7 and (r->>'matched')::int = 1;
+  assert r#>>'{rows,0,title}' = 'Story winner' and r#>>'{rows,0,signal}' = 'good';
+  assert (r#>>'{rows,0,clicked_days}')::int = 7 and (r#>>'{totals,pages}')::int = 3;
+  assert (r#>>'{totals,clicks}')::int = 14 and (r#>>'{totals,impressions}')::int = 420;
+  assert (r#>>'{totals,position}')::float = 15;
+  assert d->>'day_state' = 'final' and d#>>'{rows,0,signal}' = 'observe' and d#>>'{rows,0,verdict_28d}' = 'good';
+  assert public.gsc_owner_page_report('28d','good',2)->'rows' = '[]';
+  assert not has_function_privilege('anon','gsc_owner_page_report(text,text,integer)','execute');
+  assert not has_table_privilege('authenticated','gsc_page_daily','select');
+  assert not has_function_privilege('authenticated','save_gsc_day(date,text,timestamptz,jsonb)','execute');
+  begin
+    perform public.gsc_owner_page_report('weekly','all',1);
+    raise exception 'Expected invalid options';
+  exception when invalid_parameter_value then null;
+  end;
+end $$;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000002';
+do $$ begin
+  perform public.gsc_owner_page_report('28d','all',1);
+  raise exception 'Expected viewer to be denied';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+update auth.users set banned_until = now() + interval '1 day';
+set role authenticated;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+do $$ begin
+  perform public.gsc_owner_page_report('yesterday','all',1);
+  raise exception 'Expected banned owner to be denied';
+exception when insufficient_privilege then null;
 end $$;

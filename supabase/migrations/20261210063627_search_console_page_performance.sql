@@ -100,3 +100,77 @@ grant select, insert, update, delete on public.gsc_days, public.gsc_page_daily,
 grant select on public.gsc_page_performance, public.gsc_yesterday_report, public.daily_card_signals to service_role;
 revoke all on function public.save_gsc_day(date, text, timestamptz, jsonb) from public, anon, authenticated;
 grant execute on function public.save_gsc_day(date, text, timestamptz, jsonb) to service_role;
+
+-- The admin UI uses the owner's ordinary login. Keep raw data and the writer
+-- service-only, and expose just this bounded, read-only report.
+create schema gsc_private;
+revoke all on schema gsc_private from public, anon, authenticated;
+grant usage on schema gsc_private to authenticated;
+
+create function gsc_private.read_page_report(p_period text, p_filter text, p_page integer)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  until_day date := (now() at time zone 'America/Los_Angeles')::date - 1;
+  since_day date;
+  page_size constant integer := 25;
+  report jsonb;
+begin
+  if not exists (
+    select 1 from public.site_owner o join auth.users u on u.id = o.user_id
+    where o.singleton and u.id = (select auth.uid()) and lower(u.email) = 'szqsunny@outlook.com'
+      and u.email_confirmed_at is not null and not coalesce(u.is_anonymous, false)
+      and (u.banned_until is null or u.banned_until <= now())
+  ) then
+    raise exception 'owner_required' using errcode = '42501';
+  end if;
+  if p_period is null or p_period not in ('yesterday', '28d')
+     or p_filter is null or p_filter not in ('all','good','observe','weak')
+     or p_page is null or p_page < 1 then
+    raise exception 'invalid_report_options' using errcode = '22023';
+  end if;
+  since_day := case when p_period = '28d' then until_day - 27 else until_day end;
+
+  with pages as materialized (
+    select page_url, clicks, impressions, position, daily_signal as signal, verdict_28d,
+           null::bigint as observed_days, null::bigint as clicked_days
+    from public.gsc_yesterday_report where p_period = 'yesterday' and page_url is not null
+    union all
+    select page_url, clicks, impressions, position, verdict, verdict, observed_days, clicked_days
+    from public.gsc_page_performance where p_period = '28d'
+  ), totals as (
+    select count(*) as pages, sum(clicks) as clicks, sum(impressions) as impressions,
+           sum(position * impressions) / nullif(sum(impressions), 0) as position
+    from pages
+  ), filtered as (
+    select * from pages where p_filter = 'all' or signal = p_filter
+  ), current_page as (
+    select * from filtered order by clicks desc, impressions desc, page_url
+    limit page_size offset (p_page::bigint - 1) * page_size
+  ), titles as (
+    select distinct on (p.page_url) p.page_url, d.processed_title as title
+    from current_page p join public.display_items d
+      on d.processed_item_id = substring(p.page_url from '^https?://(?:www[.])?amazingindex[.]com/article/([^/?#]+)/?$')
+    where nullif(btrim(d.processed_title), '') is not null
+    order by p.page_url, d.snapshot_date desc, d.processed_title
+  ), labelled as (
+    select p.*, t.title from current_page p left join titles t using (page_url)
+  )
+  select jsonb_build_object(
+    'start_date', since_day, 'end_date', until_day,
+    'day_state', coalesce((select state from public.gsc_days where data_date = until_day), 'pending'),
+    'final_days', (select count(*) from public.gsc_days where state = 'final' and data_date between since_day and until_day),
+    'totals', (select to_jsonb(t) from totals t),
+    'matched', (select count(*) from filtered), 'page_size', page_size,
+    'rows', coalesce((select jsonb_agg(to_jsonb(l) order by clicks desc, impressions desc, page_url) from labelled l), '[]'::jsonb)
+  ) into report;
+  return report;
+end $$;
+revoke all on function gsc_private.read_page_report(text,text,integer) from public, anon, authenticated;
+grant execute on function gsc_private.read_page_report(text,text,integer) to authenticated;
+
+create function public.gsc_owner_page_report(p_period text, p_filter text, p_page integer)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+  select gsc_private.read_page_report(p_period, p_filter, p_page);
+$$;
+revoke all on function public.gsc_owner_page_report(text,text,integer) from public, anon, authenticated;
+grant execute on function public.gsc_owner_page_report(text,text,integer) to authenticated;
