@@ -23,7 +23,6 @@ def make_llm_client(base_url: str, api_key: str, timeout: float = LLM_REQUEST_TI
 _MODEL_TEMP_OVERRIDE: dict[str, float] = {}
 _MODEL_TEMP_LOCK = threading.Lock()
 
-# Kimi k2.6 错误消息形如 "invalid temperature: only 0.6 is allowed for this model"
 _TEMP_ALLOWED_RE = re.compile(r"only\s+([\d.]+)\s+is\s+allowed", re.IGNORECASE)
 
 
@@ -37,7 +36,7 @@ def _resolve_temperature(model: str, temperature: float) -> float:
 def _handle_invalid_temperature(model: str, temperature: float, err_str: str) -> float | None:
     """
     返回 None = 非温度问题；返回 float = 下次请求应使用的温度（同时写入全局 override）。
-    优先从错误消息里解析 API 明确要求的温度值（如 kimi-k2.6 要求 0.6），
+    优先从错误消息里解析 API 明确要求的温度值，
     找不到再兜底到 1.0（旧行为）。
     """
     if "invalid temperature" not in err_str.lower():
@@ -70,7 +69,7 @@ def _handle_invalid_temperature(model: str, temperature: float, err_str: str) ->
 
 def _model_extra_body(model: str) -> dict:
     """日报的结构化任务和归档摘要使用非思考模式。"""
-    if model == "deepseek-flash" or model.startswith(("kimi-k2.5", "kimi-k2.6")):
+    if model == "deepseek-flash":
         return {"thinking": {"type": "disabled"}}
     return {}
 
