@@ -12,6 +12,7 @@ from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 from pipeline.article_traffic import (
+    GA4_KEEP_VIEWS,
     GSC_SCOPE,
     PACIFIC,
     authorized,
@@ -24,7 +25,7 @@ SHANGHAI = ZoneInfo("Asia/Shanghai")
 DAY = timedelta(days=1)
 SITE = "https://www.amazingindex.com"
 PROPERTY = SITE + "/"
-RULE = PROPERTY + "web/final/ga4-events/v2"
+RULE = PROPERTY + "web/final/ga4-events/v3"
 ID = r"[a-zA-Z0-9_-]{1,128}"
 
 
@@ -150,6 +151,7 @@ def compare(current, past):
     overlap = sorted(current.keys() & past.keys())
     if not overlap or max(current) < max(past):
         return ["watermark_or_overlap"]
+    old_views, new_views = Counter(), Counter()
     for d in overlap:
         old, new = statistics(past[d]), statistics(current[d])
         for scope in old:
@@ -164,14 +166,19 @@ def compare(current, past):
         for pid, counts in grouped(past[d]).items():
             if counts[0] > now[pid][0]:
                 issues.append(f"{d}:lost_click:{pid}")
+        old_views.update({pid: v[0] for pid, v in past[d]["ga4"].items()})
+        new_views.update({pid: v[0] for pid, v in current[d]["ga4"].items()})
         for source in ("ga4", "events"):
             for pid, old_values in past[d][source].items():
                 new_values = current[d][source].get(pid, [0, 0])
-                # An engagement flag is not a session count. Views alone cannot protect an article.
                 if (source == "ga4" and old_values[1] and not new_values[1]) or (
                     source == "events" and any(a > b for a, b in zip(old_values, new_values))
                 ):
                     issues.append(f"{d}:lost_{source}:{pid}")
+    # A correction can remove the second view even if neither day had two views on its own.
+    for pid, views in old_views.items():
+        if new_views[pid] < GA4_KEEP_VIEWS <= views:
+            issues.append(f"lost_ga4_views:{pid}")
     return issues
 
 

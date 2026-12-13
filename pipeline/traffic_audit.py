@@ -13,6 +13,7 @@ from pathlib import Path
 from pipeline.article_traffic import (
     GSC_SCOPE,
     authorized,
+    ga4_protects,
     has_readership,
     read_headers,
     signals,
@@ -63,7 +64,7 @@ def report_rows(data, urls):
 
 def summary(rows):
     zero = [r for r in rows if not r["gsc_clicks"]]
-    ga = {r["url"] for r in zero if r["ga4_engaged"]}
+    ga = {r["url"] for r in zero if ga4_protects(r)}
     site = {r["url"] for r in zero if r["site_clicks"] or r["original_clicks"]}
     return {
         "gsc_zero": len(zero),

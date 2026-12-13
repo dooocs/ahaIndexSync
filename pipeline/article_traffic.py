@@ -16,6 +16,7 @@ HOST = "www.amazingindex.com"
 TRACKING_ORIGIN = "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net"
 ARTICLE = re.compile(r"/article/([A-Za-z0-9_-]{1,128})(?:/index\.html|/)?")
 EVENTS = ("impression", "click", "click_original")
+GA4_KEEP_VIEWS = 2
 DAY = timedelta(days=1)
 
 
@@ -246,8 +247,13 @@ def load_traffic(days):
     return ga, events, {"ga4": ga_meta, "user_events": event_meta}
 
 
+def ga4_protects(values):
+    """Count detail-page views per article over the entire reporting window."""
+    return values["ga4_engaged"] or values["ga4_views"] >= GA4_KEEP_VIEWS
+
+
 def has_readership(values):
-    return bool(values["ga4_engaged"] or values["site_clicks"] or values["original_clicks"])
+    return bool(ga4_protects(values) or values["site_clicks"] or values["original_clicks"])
 
 
 def signals(days):
