@@ -58,10 +58,15 @@ def probe():
     endpoint=url+'/functions/v1/meet-api'
     def test(path,method='OPTIONS',site=origin):
         return requests.request(method,endpoint+path,headers={'Origin':site},allow_redirects=False,timeout=16)
-    res=test('/daily-review')
-    return (res.status_code in (200,204) and res.headers.get('access-control-allow-origin')==origin
-        and test('/daily-review','POST').status_code in (401,403)
-        and test('/daily-review','POST','https://example.org').status_code==403
+    needed={'authorization','apikey','x-community-authorization','content-type'}
+    res=requests.options(endpoint+'/daily-review',headers={'Origin':origin,'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':','.join(sorted(needed))},allow_redirects=False,timeout=16)
+    anonymous=test('/daily-review','POST')
+    forbidden=test('/daily-review','POST','https://example.org')
+    allowed={s.strip().lower() for s in res.headers.get('access-control-allow-headers','').split(',')}
+    return (res.status_code in (200,204) and res.headers.get('access-control-allow-origin') in (origin,'*')
+        and needed<=allowed and 'POST' in res.headers.get('access-control-allow-methods','')
+        and anonymous.status_code==401 and 'no-store' in anonymous.headers.get('cache-control','')
+        and forbidden.status_code==403 and forbidden.json().get('error')=='origin_denied'
         and test('/blog','OPTIONS','https://www.amazingindex.com').status_code in (200,204))
 def main():
     prev=Path('previous.ts').read_bytes()
