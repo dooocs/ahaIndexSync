@@ -77,6 +77,11 @@ begin
  update lifecycle.batches set state='cancelled' where state='approved' and operation='offline';
 end $$;
 
+create function public.daily_failed_review(attempt uuid, reason text) returns void language sql set search_path='' as $$
+ update lifecycle.reviews set state='blocked',report=jsonb_build_object('failure',left(reason,80))
+ where id=attempt and state='collecting';
+$$;
+
 create function public.daily_review_context() returns jsonb language sql stable set search_path='' as $$
 with past as (
  select distinct on (day) day,report,snapshot from lifecycle.reviews
@@ -117,7 +122,7 @@ begin
  if report->>'state' in ('ready','warming') then
    insert into lifecycle.articles(pid,first_public,last_click)
     select x->>'id',(x->>'first_public')::date,(x->>'last_click')::date from jsonb_array_elements(report->'items') x
-    on conflict(pid) do update set first_public=coalesce(lifecycle.articles.first_public,excluded.first_public),
+    on conflict(pid) do update set first_public=least(lifecycle.articles.first_public,excluded.first_public),
       last_click=greatest(lifecycle.articles.last_click,excluded.last_click);
  end if;
  -- Keep the last trusted baseline even after a prolonged outage.
@@ -134,7 +139,7 @@ begin
  if op<>'report' then perform pg_advisory_xact_lock(612130601); end if;
  select * into r from lifecycle.reviews order by started desc limit 1;
  if op='report' then
-  return jsonb_build_object('state',r.state,'review',r.report,
+  return jsonb_build_object('state',r.state,'review',case when r.report ? 'items' then r.report end,'failure',r.report->>'failure',
     'history',coalesce((select jsonb_agg(to_jsonb(t)) from (select id,created,state,operation,choice,ids,empty_days,finished
       from lifecycle.batches order by created desc limit 50) t),'[]'),
     'offline',coalesce((select jsonb_object_agg(pid,offline_batch) from lifecycle.articles where offline_batch is not null),'{}'));
@@ -171,6 +176,7 @@ declare b lifecycle.batches; r lifecycle.reviews;
 begin
  perform pg_advisory_xact_lock(612130601);
  select * into strict b from lifecycle.batches where id=batch for update;
+ if op='status' then return jsonb_build_object('state',b.state); end if;
  if op='fail' and b.state='deploying' then
   update lifecycle.batches set state='failed',finished=now() where id=batch;
   return jsonb_build_object('state','failed');
@@ -195,10 +201,10 @@ begin
  return jsonb_build_object('ids',b.ids,'empty',b.empty_days,'operation',b.operation);
 end $$;
 
-revoke execute on function lifecycle.fingerprint(),public.daily_start_review(uuid),public.daily_review_context(),
+revoke execute on function lifecycle.fingerprint(),public.daily_start_review(uuid),public.daily_failed_review(uuid,text),public.daily_review_context(),
  public.daily_record_review(jsonb,jsonb),public.daily_owner_action(uuid,text,jsonb),public.daily_release(uuid,text)
  from public,anon,authenticated;
-grant execute on function lifecycle.fingerprint(),public.daily_start_review(uuid),public.daily_review_context(),
+grant execute on function lifecycle.fingerprint(),public.daily_start_review(uuid),public.daily_failed_review(uuid,text),public.daily_review_context(),
  public.daily_record_review(jsonb,jsonb),public.daily_owner_action(uuid,text,jsonb),public.daily_release(uuid,text)
  to service_role;
 notify pgrst,'reload schema';

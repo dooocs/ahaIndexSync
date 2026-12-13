@@ -1,4 +1,5 @@
 """Read-only Google access. A run can propose a batch, never publish one."""
+
 from __future__ import annotations
 
 import json
@@ -28,7 +29,10 @@ def require(ok, why):
 
 def article(url):
     parts = urlsplit(url)
-    if parts.scheme not in ("https", "http") or parts.netloc not in ("amazingindex.com", "www.amazingindex.com"):
+    if parts.scheme not in ("https", "http") or parts.netloc not in (
+        "amazingindex.com",
+        "www.amazingindex.com",
+    ):
         return None
     m = re.fullmatch(r"/article/(" + ID + r")(?:/index\.html|/)?", parts.path)
     return m[1] if m else None
@@ -40,24 +44,35 @@ def window(end):
 
 def metrics(row):
     values = [row["clicks"], row["impressions"]]
-    require(all(isinstance(x, (int, float)) and x >= 0 and x == int(x) for x in values)
-            and values[1] > 0, "invalid_metrics")
+    require(
+        all(isinstance(x, (int, float)) and x >= 0 and x == int(x) for x in values) and values[1] > 0,
+        "invalid_metrics",
+    )
     return list(map(int, values))
 
 
 def pages(query, start, end, pattern=None):
     result = {}
     while True:
-        body = dict(startDate=start, endDate=end, type="web", dataState="final",
-                    dimensions=["page"], aggregationType="byPage", startRow=len(result), rowLimit=25000)
+        body = {
+            "startDate": start,
+            "endDate": end,
+            "type": "web",
+            "dataState": "final",
+            "dimensions": ["page"],
+            "aggregationType": "byPage",
+            "startRow": len(result),
+            "rowLimit": 25000,
+        }
         if pattern:
-            body["dimensionFilterGroups"] = [{"filters": [
-                {"dimension": "page", "operator": "includingRegex", "expression": pattern}]}]
+            body["dimensionFilterGroups"] = [
+                {"filters": [{"dimension": "page", "operator": "includingRegex", "expression": pattern}]}
+            ]
         payload = query(body)
         require(payload.get("responseAggregationType") == "byPage", "unexpected_page_response")
         rows = payload.get("rows", [])
         for row in rows:
-            url, = row["keys"]
+            (url,) = row["keys"]
             require(url not in result, "duplicate_page")
             result[url] = metrics(row)
         require(len(result) < 50000, "possible_truncation")
@@ -68,13 +83,21 @@ def pages(query, start, end, pattern=None):
 def collect(query, today):
     # Independent daily totals also determine the final watermark. Never slide
     # across a gap to fill the window with an older reporting day.
-    raw = query(dict(startDate=str(today - 100 * DAY), endDate=str(today - DAY),
-                     type="web", dataState="final", dimensions=["date"],
-                     aggregationType="byProperty", rowLimit=250))
+    raw = query(
+        {
+            "startDate": str(today - 100 * DAY),
+            "endDate": str(today - DAY),
+            "type": "web",
+            "dataState": "final",
+            "dimensions": ["date"],
+            "aggregationType": "byProperty",
+            "rowLimit": 250,
+        }
+    )
     require(raw.get("responseAggregationType") == "byProperty", "unexpected_totals")
     totals = {}
     for row in raw.get("rows", []):
-        d, = row["keys"]
+        (d,) = row["keys"]
         require(d not in totals, "duplicate_date")
         totals[d] = metrics(row)
     require(totals, "empty_property")
@@ -86,6 +109,7 @@ def collect(query, today):
     for d in days:
         values = pages(query, d, d)
         require(values, "missing_pages:" + d)
+        require(not totals[d][0] or any(v[0] for v in values.values()), "click_coverage:" + d)
         data[d] = {"site": totals[d], "urls": values}
     require(any(row["site"][0] for row in data.values()), "site_clicks_zero")
     return data
@@ -105,8 +129,12 @@ def statistics(row):
     urls = row["urls"]
     result = {"site": row["site"]}
     for name, values in (("pages", urls), ("articles", {u: v for u, v in urls.items() if article(u)})):
-        result[name] = [sum(x[0] for x in values.values()), sum(x[1] for x in values.values()),
-                        len(values), sum(x[0] > 0 for x in values.values())]
+        result[name] = [
+            sum(x[0] for x in values.values()),
+            sum(x[1] for x in values.values()),
+            len(values),
+            sum(x[0] > 0 for x in values.values()),
+        ]
     return result
 
 
@@ -120,9 +148,12 @@ def compare(current, past):
         old, new = statistics(past[d]), statistics(current[d])
         for scope in old:
             for index, (a, b) in enumerate(zip(old[scope], new[scope])):
-                if (index == 0 and b < a) or (index and a - b >= (50 if index == 1 else 10)
-                                              and 10 * (a - b) > a):
-                    issues.append(f"{d}:{scope}:{['clicks','impressions','urls','clicked_urls'][index]}:{a}->{b}")
+                if (index == 0 and b < a) or (
+                    index and a - b >= (50 if index == 1 else 10) and 10 * (a - b) > a
+                ):
+                    issues.append(
+                        f"{d}:{scope}:{['clicks', 'impressions', 'urls', 'clicked_urls'][index]}:{a}->{b}"
+                    )
         now = grouped(current[d])
         for pid, counts in grouped(past[d]).items():
             if counts[0] > now[pid][0]:
@@ -143,8 +174,14 @@ def checks(data, history, run_day):
             continue
         old = snap["snapshot"]
         delta = compare(data, old)
-        comparisons.append({"day": day, "end": max(old), "shared": len(old.keys() & data.keys()),
-                            "differences": len(delta)})
+        comparisons.append(
+            {
+                "day": day,
+                "end": max(old),
+                "shared": len(old.keys() & data.keys()),
+                "differences": len(delta),
+            }
+        )
         problems.extend(day + "/" + item for item in delta)
     return missing, problems, comparisons
 
@@ -153,8 +190,12 @@ def recheck(query, ids, data):
     """Re-query by small groups, keeping a per-ID result, including URL aliases."""
     results = defaultdict(lambda: [0, 0])
     for i in range(0, len(ids), 20):
-        part = ids[i:i+20]
-        expr = r"^https?://(www\.)?amazingindex\.com/article/(" + "|".join(part) + r")(/index\.html|/)?([?#].*)?$"
+        part = ids[i : i + 20]
+        expr = (
+            r"^https?://(www\.)?amazingindex\.com/article/("
+            + "|".join(part)
+            + r")(/index\.html|/)?([?#].*)?$"
+        )
         require(len(expr) <= 4096, "regex_too_long")
         for url, values in pages(query, min(data), max(data), expr).items():
             pid = article(url)
@@ -192,8 +233,13 @@ def decide(items, data, query):
         else:
             candidates.append(pid)
             tag = "RECHECK"
-        rows[pid] = {**item, "last_click": click or None, "decision": tag,
-                     "clicks": clicks, "impressions": impressions}
+        rows[pid] = {
+            **item,
+            "last_click": click or None,
+            "decision": tag,
+            "clicks": clicks,
+            "impressions": impressions,
+        }
     repeated = recheck(query, candidates, data)
     for pid in candidates:
         row = rows[pid]
@@ -229,14 +275,20 @@ def impact(rows, history, day, include_missing=False):
     for days, cap in ((0, 5), (30, 10), (90, 20)):
         drop, periods = set(ids), set(empty)
         for batch in history:
-            if days and str(day - (days-1)*DAY) <= batch["day"] <= str(day):
+            if days and str(day - (days - 1) * DAY) <= batch["day"] <= str(day):
                 drop.update(batch["ids"])
                 periods.update(batch["empty"])
-        if (100 * len(drop) > cap * len(articles | drop)
-                or 100 * len(periods) > cap * len(before.keys() | periods)):
+        if 100 * len(drop) > cap * len(articles | drop) or 100 * len(periods) > cap * len(
+            before.keys() | periods
+        ):
             limits.append(str(days or "batch") + ":" + str(cap) + "%")
-    return {"ids": sorted(ids), "empty": empty, "blocked": blocked, "limits": limits,
-            "dates": {d: [n, n-removed[d]] for d, n in sorted(before.items()) if removed[d]}}
+    return {
+        "ids": sorted(ids),
+        "empty": empty,
+        "blocked": blocked,
+        "limits": limits,
+        "dates": {d: [n, n - removed[d]] for d, n in sorted(before.items()) if removed[d]},
+    }
 
 
 def sitemap_ids():
@@ -269,49 +321,77 @@ def preview(db, query, now, attempt):
         missing, errors, refs = checks(data, context["history"], run_day)
     items = context["items"]
     live = sitemap_ids()
+    # A real impression is independent historical evidence that Google knew
+    # the article. Never backdate an unseen URL to a re-imported issue date.
+    seen = {}
+    for d in sorted(data):
+        for pid in grouped(data[d]):
+            seen.setdefault(pid, d)
     for row in items:
         row["published"] = row["id"] in live
-        if row["published"] and not row["first_public"]:
+        if row["published"]:
             # A sitemap proves visibility today, but a snapshot date is not
             # necessarily the day this URL first went public.
-            row["first_public"] = str(today)
+            row["first_public"] = min(row["first_public"] or str(today), seen.get(row["id"], str(today)))
     if live != {x["id"] for x in items}:
         errors.append("sitemap_inventory_mismatch")
     rows = decide(items, data, query)
-    if any(r.get("recheck_conflict") or
-           (r["decision"] == "DATA_ABNORMAL" and (r["last_click"] or "") >= min(data)) for r in rows):
+    if any(
+        r.get("recheck_conflict")
+        or (r["decision"] == "DATA_ABNORMAL" and (r["last_click"] or "") >= min(data))
+        for r in rows
+    ):
         errors.append("historical_click_conflict")
     if not any(r["clicks"] for r in rows):
         errors.append("article_clicks_zero")
-    choices = {key: impact(rows, context["applied"], run_day, key == "inclusive")
-               for key in ("standard", "inclusive")}
+    choices = {
+        key: impact(rows, context["applied"], run_day, key == "inclusive")
+        for key in ("standard", "inclusive")
+    }
     state = "blocked" if errors else "warming" if missing else "ready"
-    report = dict(id=attempt, rule=RULE, run_day=str(run_day), start=min(data), end=max(data),
-                  state=state, errors=errors[:50], missing=missing, comparisons=refs,
-                  counts=dict(Counter(r["decision"] for r in rows)), choices=choices, items=rows,
-                  inventory=context["inventory"])
+    report = {
+        "id": attempt,
+        "rule": RULE,
+        "run_day": str(run_day),
+        "start": min(data),
+        "end": max(data),
+        "state": state,
+        "errors": errors[:50],
+        "missing": missing,
+        "comparisons": refs,
+        "counts": dict(Counter(r["decision"] for r in rows)),
+        "choices": choices,
+        "items": rows,
+        "inventory": context["inventory"],
+    }
     require(datetime.now(SHANGHAI).date() == run_day, "run_crossed_midnight")
     db.rpc("daily_record_review", {"report": report, "snapshot": data}).execute()
     print(state, report["counts"], "issues", len(errors))
     require(not errors, "review_quarantined")
 
 
-def main():
+def execute(db, now, attempt):
     from google.auth.transport.requests import AuthorizedSession
     from google.oauth2.service_account import Credentials
     from requests.adapters import HTTPAdapter
     from urllib3.util.retry import Retry
-    from infra.db import get_supabase
 
-    db = get_supabase()
-    now = datetime.now(SHANGHAI)
-    attempt = str(uuid.uuid4())
-    db.rpc("daily_start_review", {"attempt": attempt}).execute()
-    creds = Credentials.from_service_account_info(json.loads(os.environ["GSC_SERVICE_ACCOUNT_JSON"]),
-        scopes=["https://www.googleapis.com/auth/webmasters.readonly"])
-    url = "https://www.googleapis.com/webmasters/v3/sites/" + quote(PROPERTY, safe="") + "/searchAnalytics/query"
+    creds = Credentials.from_service_account_info(
+        json.loads(os.environ["GSC_SERVICE_ACCOUNT_JSON"]),
+        scopes=["https://www.googleapis.com/auth/webmasters.readonly"],
+    )
+    url = (
+        "https://www.googleapis.com/webmasters/v3/sites/"
+        + quote(PROPERTY, safe="")
+        + "/searchAnalytics/query"
+    )
     with AuthorizedSession(creds) as session:
-        retry = Retry(total=3, backoff_factor=2, status_forcelist=[429,500,502,503,504], allowed_methods=["POST"])
+        retry = Retry(
+            total=3,
+            backoff_factor=2,
+            status_forcelist=[429, 500, 502, 503, 504],
+            allowed_methods=["POST"],
+        )
         session.mount("https://www.googleapis.com/", HTTPAdapter(max_retries=retry))
 
         def query(body):
@@ -321,6 +401,21 @@ def main():
             return result.json()
 
         preview(db, query, now, attempt)
+
+
+def main():
+    from infra.db import get_supabase
+
+    db = get_supabase()
+    now = datetime.now(SHANGHAI)
+    attempt = str(uuid.uuid4())
+    db.rpc("daily_start_review", {"attempt": attempt}).execute()
+    try:
+        execute(db, now, attempt)
+    except Exception as err:
+        # Never put HTTP request headers or credentials in the owner report.
+        db.rpc("daily_failed_review", {"attempt": attempt, "reason": type(err).__name__}).execute()
+        raise
 
 
 if __name__ == "__main__":
