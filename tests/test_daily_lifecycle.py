@@ -118,8 +118,70 @@ class Lifecycle(unittest.TestCase):
         with self.assertRaises(ValueError):
             pages(lambda _: {}, str(END), str(END))
 
-    def test_no_refill_missing_id(self):
-        self.assertEqual(decide([dict(item("a"), dates=[])], data(), query)[0]["decision"], "DATA_ABNORMAL")
+    def test_standalone_rechecked_without_changing_cards(self):
+        rows = decide([dict(item("a", 28), dates=[]), dict(item("b"), manual_keep=True)], data(), query)
+        self.assertEqual(rows[0]["scope"], "standalone")
+        self.assertEqual(rows[0]["decision"], "OFFLINE_CANDIDATE")
+        self.assertEqual(rows[0]["recheck_impressions"], 360)
+        self.assertEqual(rows[1]["scope"], "edition")
+        plan = impact(rows, [], END)
+        self.assertEqual(plan["ids"], ["a"])
+        self.assertEqual(plan["standalone_count"], 1)
+        self.assertFalse(plan["dates"] or plan["empty"] or plan["blocked"])
+
+    def test_standalone_protections_and_no_record(self):
+        current = data()
+        current[min(current)]["ga4"] = {"b": [10, False], "c": [1, True], "a": [9, False]}
+        current[max(current)]["events"] = {"d": [1, 0], "e": [0, 1]}
+        current[max(current)]["urls"][SITE + "/article/f"] = [1, 3]
+        items = [dict(item(pid), dates=[]) for pid in "abcdefg"]
+        items.extend([
+            dict(item("h"), dates=[], manual_keep=True),
+            dict(item("i", 27), dates=[]),
+            dict(item("j"), dates=[], published=False),
+            dict(item("k"), dates=[], first_public=None),
+            dict(item("l", click=min(current)), dates=[]),
+            dict(item("m"), manual_keep=True),
+        ])
+        rows = decide(items, current, query)
+        self.assertEqual([row["decision"] for row in rows], [
+            "OFFLINE_CANDIDATE", *["KEEP"] * 5, "NO_RECORD", "MANUAL_KEEP", "PROTECTED",
+            "DATA_ABNORMAL", "DATA_ABNORMAL", "DATA_ABNORMAL", "MANUAL_KEEP",
+        ])
+        self.assertEqual(impact(rows, [], END)["ids"], ["a"])
+        self.assertEqual(impact(rows, [], END, True)["ids"], ["a", "g"])
+
+    def test_malformed_dates_are_not_standalone(self):
+        for invalid in (None, "", {}, [None], ["broken"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decide([dict(item("a"), dates=invalid)], data(), query)
+
+    def test_scope_and_edition_guards(self):
+        visible = dict(item("v"), decision="OFFLINE_CANDIDATE")
+        independent = [dict(item(str(i)), dates=[], decision="KEEP") for i in range(19)]
+        plan = impact([visible, *independent], [], END)
+        self.assertTrue(plan["blocked"])  # No clearing every edition.
+        self.assertEqual(plan["limits"], ["batch:5%", "30:10%", "90:20%"])
+        visible["decision"] = "KEEP"
+        independent[0]["decision"] = "OFFLINE_CANDIDATE"
+        plan = impact([visible, *independent], [], END)
+        self.assertFalse(plan["limits"])  # One of 20 articles, no edition removed.
+        self.assertFalse(plan["blocked"])
+        self.assertTrue(impact(independent, [], END)["blocked"])  # No visible roster.
+
+    def test_standalone_recheck_can_rescue_or_quarantine(self):
+        for clicks, impressions, decision in ((1, 360, "KEEP"), (0, 359, "DATA_ABNORMAL")):
+            def changed(body):
+                reply = query(body)
+                reply["rows"][0].update(clicks=clicks, impressions=impressions)
+                return reply
+            row = decide([dict(item("a"), dates=[])], data(), changed)[0]
+            self.assertEqual(row["decision"], decision)
+            self.assertEqual(bool(row.get("recheck_conflict")), bool(clicks))
+
+    def test_old_scope_does_not_count_toward_new_history(self):
+        old = [{"run_day": str(END - DAY), "rule": RULE.replace("/v6", "/v5"), "snapshot": data()}]
+        self.assertEqual(len(checks(data(), old, END)[0]), 2)
 
     def test_end_to_end_preview_no_publish(self):
         from datetime import datetime
@@ -154,7 +216,10 @@ class Lifecycle(unittest.TestCase):
             row.update(ga4={}, events={})
         db.rpc.return_value.execute.return_value.data = {
             "inventory": "v1",
-            "items": [dict(item(x), first_public=None) for x in ["a", "b"]],
+            "items": [
+                dict(item("a"), first_public=None, dates=[]),
+                dict(item("b"), first_public=None),
+            ],
             "applied": [],
             "history": [{"run_day": str(day - n * DAY), "rule": RULE, "snapshot": previous} for n in [1, 2]],
         }
@@ -184,3 +249,6 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(report["items"], readonly["items"])
         self.assertEqual(report["choices"], readonly["choices"])
         self.assertEqual(report["choices"]["standard"]["ids"], ["a"])
+        self.assertEqual(report["counts_by_scope"]["standalone"], {"OFFLINE_CANDIDATE": 1})
+        self.assertEqual(report["counts_by_scope"]["edition"], {"KEEP": 1})
+        self.assertEqual(report["choices"]["standard"]["dates"], {})
