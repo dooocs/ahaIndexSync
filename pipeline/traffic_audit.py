@@ -1,81 +1,87 @@
-"""Run independent read-only source checks. No lifecycle RPCs or repository writes."""
+"""Read-only audit. No lifecycle RPCs, site writes or publication steps."""
+import csv
 import json
 import os
+import re
 import sys
+from collections import Counter
 from datetime import datetime
+from pathlib import Path
 
-from pipeline.article_traffic import (
-    GSC_SCOPE, SCOPE, authorized, event_page, event_report, ga_client, ga_report,
-)
+from pipeline.article_traffic import GSC_SCOPE, authorized, signals
 from pipeline.daily_lifecycle import (
-    PACIFIC, SITE, article, pages, window, DAY, metrics,
+    PACIFIC, SITE, article, collect_sources, grouped, pages, require, search_query,
 )
-from urllib.parse import quote
 
 
-def search(query, today):
-    payload = query(dict(startDate=str(today - DAY * 100), endDate=str(today - DAY),
-                         dimensions=["date"], type="web", dataState="final", aggregationType="byProperty"))
-    dates = {row["keys"][0]: metrics(row) for row in payload["rows"]}
-    end = datetime.fromisoformat(max(dates)).date()
-    days = window(end)
-    if not 1 <= (today - end).days <= 5 or any(d not in dates for d in days):
-        raise ValueError("missing_or_stale_gsc_days")
-    urls = pages(query, days[0], days[-1])
-    articles = {}
-    for url, (clicks, _) in urls.items():
+def report_rows(data, urls):
+    # Reconcile the independent 90-day report with the daily data used in preview.
+    clicks, impressions = Counter(), Counter()
+    for url, (n, v) in urls.items():
         pid = article(url)
         if pid:
-            articles[pid] = articles.get(pid, 0) + clicks
-    if not sum(articles.values()):
-        raise ValueError("no_gsc_clicks")
-    return days, articles, sum(dates[d][0] for d in days)
+            clicks[pid] += n
+            impressions[pid] += v
+    per_day = Counter()
+    for row in data.values():
+        for pid, (n, _) in grouped(row).items():
+            per_day[pid] += n
+    require(sum(clicks.values()) > 0 and per_day == clicks, "gsc_article_click_mismatch")
+    activity = signals(data, {d: r["ga4"] for d, r in data.items()}, {d: r["events"] for d, r in data.items()})
+    for pid in sorted(clicks):
+        values = activity[pid]
+        protected = bool(values["ga4_engaged"] or values["site_clicks"] or values["original_clicks"])
+        yield {
+            "url": SITE + "/article/" + pid,
+            "gsc_clicks": clicks[pid],
+            "gsc_impressions": impressions[pid],
+            **values,
+            "newly_protected": protected and not clicks[pid],
+        }
 
 
-def summary(search_clicks, ga, events):
-    zero = {pid for pid, clicks in search_clicks.items() if not clicks}
-    engaged = {pid for rows in ga.values() for pid, (_, yes) in rows.items() if yes}
-    clicked = {pid for rows in events.values() for pid, (n, _) in rows.items() if n}
-    original = {pid for rows in events.values() for pid, (_, n) in rows.items() if n}
-    protected = engaged | clicked | original
-    return dict(gsc_zero=len(zero), ga_engaged=len(engaged), site_clicked=len(clicked),
-                original_clicked=len(original), zero_with_ga=len(zero & engaged),
-                zero_with_site=len(zero & (clicked | original)), zero_with_both=len(zero & engaged & (clicked | original)),
-                zero_protected=len(zero & protected), zero_without_signals=len(zero - protected))
+def summary(rows):
+    zero = [r for r in rows if not r["gsc_clicks"]]
+    ga = {r["url"] for r in zero if r["ga4_engaged"]}
+    site = {r["url"] for r in zero if r["site_clicks"] or r["original_clicks"]}
+    return dict(
+        gsc_zero=len(zero), zero_with_ga=len(ga), zero_with_site=len(site),
+        zero_with_both=len(ga & site), zero_protected=len(ga | site),
+        zero_without_signals=len(zero) - len(ga | site),
+    )
 
 
 def audit():
-    import requests
+    today = datetime.now(PACIFIC).date()
     with authorized("GSC_OAUTH_JSON", GSC_SCOPE) as session:
-        endpoint = "https://www.googleapis.com/webmasters/v3/sites/" + quote(SITE + "/", safe="") + "/searchAnalytics/query"
-
-        def query(body):
-            response = session.post(endpoint, json=body, timeout=55, allow_redirects=False)
-            if response.status_code != 200:
-                raise ValueError(f"gsc_http_{response.status_code}")
-            return response.json()
-
-        days, clicks, site = search(query, datetime.now(PACIFIC).date())
-        print("GSC", days[0], days[-1], "site clicks", site, "articles", len(clicks), "article clicks", sum(clicks.values()), flush=True)
-
-    with requests.Session() as session:
-        read = event_page(session, os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_ROLE_KEY"])
-        events, meta = event_report(read, days)
-    print("user_events", json.dumps(meta), "click", sum(v[0] for r in events.values() for v in r.values()),
-          "click_original", sum(v[1] for r in events.values() for v in r.values()), flush=True)
-    with authorized("GA4_OAUTH_JSON", SCOPE) as session:
-        ga, ga_meta = ga_report(ga_client(session, os.environ["GA4_PROPERTY_ID"]), days)
-    print("GA4", json.dumps(ga_meta), "views", sum(v[0] for r in ga.values() for v in r.values()), flush=True)
-    print("Coverage", json.dumps(summary(clicks, ga, events)), flush=True)
-    if meta["issues"] or ga_meta["issues"]:
-        raise ValueError("coverage_incomplete")
+        query = search_query(session)
+        data, sources = collect_sources(query, today)
+        urls = pages(query, min(data), max(data))
+    rows = list(report_rows(data, urls))
+    events = [v for day in data.values() for v in day["events"].values()]
+    ga_ids = {pid for day in data.values() for pid, v in day["ga4"].items() if v[1]}
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print("Read-only verification passed for GSC, GA4 and user_events", min(data), max(data))
+    else:
+        print("GSC", min(data), max(data), "site clicks", sum(r["site"][0] for r in data.values()),
+          "articles", len(rows), "article clicks", sum(r["gsc_clicks"] for r in rows))
+        print("user_events", json.dumps(sources["user_events"]), "click", sum(v[0] for v in events),
+          "click_original", sum(v[1] for v in events))
+        print("GA4", json.dumps(sources["ga4"]), "views",
+          sum(v[0] for day in data.values() for v in day["ga4"].values()), "engaged articles", len(ga_ids))
+        print("Coverage", json.dumps(summary(rows)))
+    if os.getenv("RUNNER_TEMP"):
+        path = Path(os.environ["RUNNER_TEMP"]) / "article-traffic.csv"
+        with path.open("x", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
 
 
 if __name__ == "__main__":
     try:
         audit()
     except Exception as exc:
-        import re
         detail = str(exc) if type(exc) is ValueError and re.fullmatch("[a-zA-Z0-9_]{1,70}", str(exc)) else ""
         print("Audit failed", type(exc).__name__, detail)
         sys.exit(1)

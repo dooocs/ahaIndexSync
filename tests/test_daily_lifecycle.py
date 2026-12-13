@@ -20,7 +20,7 @@ URL = SITE + "/article/a"
 
 
 def data(end=END):
-    return {d: {"site": [2, 100], "urls": {URL: [0, 4], SITE: [2, 96]}} for d in window(end)}
+    return {d: {"site": [2, 100], "ga4": {}, "events": {}, "urls": {URL: [0, 4], SITE: [2, 96]}} for d in window(end)}
 
 
 def item(pid, days=40, click=None):
@@ -150,6 +150,8 @@ class Lifecycle(unittest.TestCase):
 
         db = Mock()
         previous = collect(google, day)
+        for row in previous.values():
+            row.update(ga4={}, events={})
         db.rpc.return_value.execute.return_value.data = {
             "inventory": "v1",
             "items": [dict(item(x), first_public=None) for x in ["a", "b"]],
@@ -158,7 +160,11 @@ class Lifecycle(unittest.TestCase):
                 {"run_day": str(day - n * DAY), "rule": RULE, "snapshot": previous} for n in [1, 2]
             ],
         }
-        with patch("pipeline.daily_lifecycle.sitemap_ids", return_value={"a", "b"}):
+        volumes = ({d: {} for d in days}, {d: {} for d in days},
+                   {"ga4": {"issues": []}, "user_events": {"issues": []}})
+        with patch("pipeline.daily_lifecycle.sitemap_ids", return_value={"a", "b"}), patch(
+            "pipeline.daily_lifecycle.load_traffic", return_value=volumes
+        ):
             preview(db, google, now, "test")
         self.assertEqual(
             [c.args[0] for c in db.rpc.call_args_list], ["daily_review_context", "daily_record_review"]

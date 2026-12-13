@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
@@ -13,12 +12,13 @@ from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
-PACIFIC = ZoneInfo("America/Los_Angeles")
+from pipeline.article_traffic import GSC_SCOPE, PACIFIC, authorized, load_traffic, signals
+
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DAY = timedelta(days=1)
 SITE = "https://www.amazingindex.com"
-PROPERTY = "sc-domain:amazingindex.com"
-RULE = PROPERTY + "/web/final/v1"
+PROPERTY = SITE + "/"
+RULE = PROPERTY + "web/final/ga4-events/v2"
 ID = r"[a-zA-Z0-9_-]{1,128}"
 
 
@@ -158,6 +158,14 @@ def compare(current, past):
         for pid, counts in grouped(past[d]).items():
             if counts[0] > now[pid][0]:
                 issues.append(f"{d}:lost_click:{pid}")
+        for source in ("ga4", "events"):
+            for pid, old_values in past[d][source].items():
+                new_values = current[d][source].get(pid, [0, 0])
+                # An engagement flag is not a session count. Views alone cannot protect an article.
+                if (source == "ga4" and old_values[1] and not new_values[1]) or (
+                    source == "events" and any(a > b for a, b in zip(old_values, new_values))
+                ):
+                    issues.append(f"{d}:lost_{source}:{pid}")
     return issues
 
 
@@ -206,6 +214,8 @@ def recheck(query, ids, data):
 
 
 def decide(items, data, query):
+    activity = signals(data, {d: row["ga4"] for d, row in data.items()},
+                       {d: row["events"] for d, row in data.items()})
     end = date.fromisoformat(max(data))
     totals = defaultdict(lambda: [0, 0])
     last = {}
@@ -222,10 +232,13 @@ def decide(items, data, query):
         first = item.get("first_public")
         click = max(last.get(pid, ""), item.get("last_click") or "")
         clicks, impressions = totals[pid]
+        usage = activity[pid]
         if item.get("manual_keep"):
             tag = "MANUAL_KEEP"
         elif click >= min(data):
             tag = "KEEP" if clicks else "DATA_ABNORMAL"
+        elif usage["ga4_engaged"] or usage["site_clicks"] or usage["original_clicks"]:
+            tag = "KEEP"
         elif not first or not item["dates"] or not item["published"]:
             tag = "DATA_ABNORMAL"
         elif (end - date.fromisoformat(first)).days < 28:
@@ -235,6 +248,7 @@ def decide(items, data, query):
             tag = "RECHECK"
         rows[pid] = {
             **item,
+            **usage,
             "last_click": click or None,
             "decision": tag,
             "clicks": clicks,
@@ -310,14 +324,26 @@ def sitemap_ids():
     return ids
 
 
+def collect_sources(query, today):
+    data = collect(query, today)
+    ga, events, meta = load_traffic(sorted(data))
+    ensure_days = set(ga) == set(events) == set(data)
+    require(ensure_days, "traffic_days_mismatch")
+    for source in ("ga4", "user_events"):
+        require(not meta[source]["issues"], "traffic_incomplete_" + source)
+    for d, row in data.items():
+        row.update(ga4=ga[d], events=events[d])
+    return data, meta
+
+
 def preview(db, query, now, attempt):
     run_day = now.astimezone(SHANGHAI).date()
     today = now.astimezone(PACIFIC).date()
     context = db.rpc("daily_review_context", {}).execute().data
-    data = collect(query, today)
+    data, sources = collect_sources(query, today)
     missing, errors, refs = checks(data, context["history"], run_day)
     if errors:
-        data = collect(query, today)
+        data, sources = collect_sources(query, today)
         missing, errors, refs = checks(data, context["history"], run_day)
     items = context["items"]
     live = sitemap_ids()
@@ -352,6 +378,7 @@ def preview(db, query, now, attempt):
     report = {
         "id": attempt,
         "rule": RULE,
+        "sources": sources,
         "run_day": str(run_day),
         "start": min(data),
         "end": max(data),
@@ -370,37 +397,21 @@ def preview(db, query, now, attempt):
     require(not errors, "review_quarantined")
 
 
+def search_query(session):
+    url = "https://www.googleapis.com/webmasters/v3/sites/" + quote(PROPERTY, safe="") + "/searchAnalytics/query"
+
+    def query(body):
+        time.sleep(0.2)
+        result = session.post(url, json=body, timeout=45, allow_redirects=False)
+        require(result.status_code == 200, f"gsc_http_{result.status_code}")
+        return result.json()
+
+    return query
+
+
 def execute(db, now, attempt):
-    from google.auth.transport.requests import AuthorizedSession
-    from google.oauth2.service_account import Credentials
-    from requests.adapters import HTTPAdapter
-    from urllib3.util.retry import Retry
-
-    creds = Credentials.from_service_account_info(
-        json.loads(os.environ["GSC_SERVICE_ACCOUNT_JSON"]),
-        scopes=["https://www.googleapis.com/auth/webmasters.readonly"],
-    )
-    url = (
-        "https://www.googleapis.com/webmasters/v3/sites/"
-        + quote(PROPERTY, safe="")
-        + "/searchAnalytics/query"
-    )
-    with AuthorizedSession(creds) as session:
-        retry = Retry(
-            total=3,
-            backoff_factor=2,
-            status_forcelist=[429, 500, 502, 503, 504],
-            allowed_methods=["POST"],
-        )
-        session.mount("https://www.googleapis.com/", HTTPAdapter(max_retries=retry))
-
-        def query(body):
-            time.sleep(0.2)
-            result = session.post(url, json=body, timeout=45)
-            result.raise_for_status()
-            return result.json()
-
-        preview(db, query, now, attempt)
+    with authorized("GSC_OAUTH_JSON", GSC_SCOPE) as session:
+        preview(db, search_query(session), now, attempt)
 
 
 def main():
