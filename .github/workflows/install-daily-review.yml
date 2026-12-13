@@ -1,0 +1,22 @@
+name: Production review setup
+on:
+  push:
+    branches: [codex/install-daily-review]
+    paths: ['.github/workflows/install-daily-review.yml', '.release53/**']
+permissions:
+  contents: read
+concurrency: install-daily-review
+jobs:
+  setup:
+    if: github.repository == 'dooocs/ahaIndexSync' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify production and install review schema
+        run: python3 .release53/install.py
+        env:
+          BASE: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
