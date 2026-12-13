@@ -1,0 +1,35 @@
+name: Verify article readership (read only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/daily-traffic-protection]
+    paths:
+      - .github/workflows/verify-article-traffic.yml
+      - pipeline/article_traffic.py
+      - pipeline/traffic_audit.py
+      - pipeline/daily_lifecycle.py
+permissions:
+  contents: read
+concurrency:
+  group: verify-article-traffic
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'dooocs/ahaIndexSync' && (github.ref_name == 'codex/daily-traffic-protection' || github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'google-auth[requests]>=2,<3'
+      - run: python -m pipeline.traffic_audit
+        env:
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
+          GSC_OAUTH_JSON: ${{ secrets.GSC_OAUTH_JSON }}
+          GA4_OAUTH_JSON: ${{ secrets.GA4_OAUTH_JSON }}
+          GA4_PROPERTY_ID: ${{ vars.GA4_PROPERTY_ID }}
