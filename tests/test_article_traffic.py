@@ -102,7 +102,7 @@ class TrafficTest(unittest.TestCase):
         self.assertIn("events_missing_days", empty["issues"])
 
     def test_keep_in_both_modes_without_faking_google_clicks(self):
-        cases = [("ga4", [1, True]), ("ga4", [5, False]), ("events", [1, 0]), ("events", [0, 1])]
+        cases = [("ga4", [1, True]), ("ga4", [10, False]), ("events", [1, 0]), ("events", [0, 1])]
         for source, value in cases:
             with self.subTest(source=source, value=value):
                 snapshot = data()
@@ -116,24 +116,24 @@ class TrafficTest(unittest.TestCase):
                 self.assertTrue(compare(data(), snapshot))
 
     def test_ga4_detail_view_threshold_without_other_signals(self):
-        for views in range(7):
+        for views in range(12):
             with self.subTest(views=views):
                 snapshot = data()
                 snapshot[str(END)]["ga4"]["a"] = [views, False]
                 decision = decide([item("a")], snapshot, query)[0]["decision"]
-                self.assertEqual(decision, "KEEP" if views >= 5 else "OFFLINE_CANDIDATE")
+                self.assertEqual(decision, "KEEP" if views >= 10 else "OFFLINE_CANDIDATE")
 
     def test_ga4_views_across_days_apply_to_preview_and_audit(self):
         snapshot = data()
-        snapshot[str(END)]["ga4"]["a"] = [4, False]
+        snapshot[str(END)]["ga4"]["a"] = [9, False]
         self.assertEqual(decide([item("a")], snapshot, query)[0]["decision"], "OFFLINE_CANDIDATE")
         snapshot[min(snapshot)]["ga4"]["a"] = [1, False]
-        snapshot[str(END)]["ga4"]["b"] = [4, False]
+        snapshot[str(END)]["ga4"]["b"] = [9, False]
         clicked = SITE + "/article/c"
         snapshot[str(END)]["urls"][clicked] = [1, 1]
         rows = decide([item("a"), item("b")], snapshot, lambda _: {"responseAggregationType": "byPage"})
         self.assertEqual([r["decision"] for r in rows], ["KEEP", "NO_RECORD"])
-        self.assertEqual(rows[0]["ga4_views"], 5)
+        self.assertEqual(rows[0]["ga4_views"], 10)
         snapshot[str(END)]["urls"][SITE + "/article/b"] = [0, 1]
         audit = list(report_rows(snapshot, {URL: [0, 360], SITE + "/article/b": [0, 1], clicked: [1, 1]}))
         self.assertEqual([r["newly_protected"] for r in audit], [True, False, False])
@@ -142,7 +142,7 @@ class TrafficTest(unittest.TestCase):
 
     def test_ga4_views_protect_missing_search_record_in_both_modes(self):
         snapshot = data()
-        snapshot[str(END)]["ga4"]["b"] = [5, False]
+        snapshot[str(END)]["ga4"]["b"] = [10, False]
         rows = decide([item("b")], snapshot, self.fail)
         self.assertEqual(rows[0]["decision"], "KEEP")
         for inclusive in (False, True):
@@ -151,17 +151,17 @@ class TrafficTest(unittest.TestCase):
     def test_lost_ga4_view_protection_vs_expiry(self):
         old, new = data(), data()
         old[min(old)]["ga4"]["a"] = [1, False]
-        old[str(END)]["ga4"]["a"] = [4, False]
-        new[str(END)]["ga4"]["a"] = [4, False]
+        old[str(END)]["ga4"]["a"] = [9, False]
+        new[str(END)]["ga4"]["a"] = [9, False]
         self.assertTrue(any("lost_ga4_views:a" in issue for issue in compare(new, old)))
         old[min(old)]["events"]["a"] = [1, 1]
         rolled = data(END + timedelta(days=1))
-        rolled[str(END)]["ga4"]["a"] = [4, False]
+        rolled[str(END)]["ga4"]["a"] = [9, False]
         self.assertEqual(compare(rolled, old), [])
 
     def test_previous_rule_cannot_warm_new_review(self):
         yesterday = str(END - timedelta(days=1))
-        old = {"run_day": yesterday, "rule": SITE + "/web/final/ga4-events/v3", "snapshot": data()}
+        old = {"run_day": yesterday, "rule": SITE + "/web/final/ga4-events/v4", "snapshot": data()}
         missing, problems, refs = checks(data(), [old], END)
         self.assertIn(yesterday, missing)
         self.assertFalse(problems or refs)

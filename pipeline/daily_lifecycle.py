@@ -25,7 +25,7 @@ SHANGHAI = ZoneInfo("Asia/Shanghai")
 DAY = timedelta(days=1)
 SITE = "https://www.amazingindex.com"
 PROPERTY = SITE + "/"
-RULE = PROPERTY + "web/final/ga4-events/v4"
+RULE = PROPERTY + "web/final/ga4-events/v5"
 ID = r"[a-zA-Z0-9_-]{1,128}"
 
 
