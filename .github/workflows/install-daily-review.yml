@@ -15,7 +15,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify production and install review schema
+      - uses: actions/checkout@v4
+        with:
+          repository: dooocs/ahaIndex2
+          ref: 0ba7ec2924cfa8318af5fb034794da8dce7457a3
+          path: website
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: dooocs/ahaIndex2
+          ref: d8b13ab55f1416cf942fe4516221ab9e80ddc285
+          path: previous
+          persist-credentials: false
+      - name: Rebuild both bundles before accessing deployment settings
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" --ignore-scripts --no-audit --no-fund esbuild@0.27.7
+          for version in previous website; do
+            (cd "$version" && "$RUNNER_TEMP/tools/node_modules/.bin/esbuild" sql/dark-room/edge/index.ts --bundle --platform=neutral --format=esm --target=es2022 --outfile=../"$version.ts")
+          done
+      - name: Verify gateway, deploy reviewed bundle and check access
         run: python3 .release53/install.py
         env:
           BASE: ${{ vars.CONSOLIDATED_SUPABASE_URL }}

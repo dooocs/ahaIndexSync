@@ -16,38 +16,69 @@ def sql(phase,query):
             if issue in r.text.lower(): print('Check SQL:',issue)
     assert r.status_code==200
     return r.json()
+import io,zipfile,re
+def load_source():
+    r=call('edge source',edge+'/meet-api/body')
+    assert r.status_code==200
+    data=r.content
+    if data.startswith(b'PK'):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            matches=[n for n in z.namelist() if n.endswith('index.ts')]
+            assert len(matches)==1
+            return z.read(matches[0])
+    if data.startswith(b'{'):
+        o=r.json()
+        if 'content' in o: return o['content'].encode()
+        if 'files' in o and len(o['files'])==1: return o['files'][0]['content'].encode()
+        print('Check structured response')
+    return data
+def normalize(b):
+    return re.sub(rb'(?m)^\s*//[^\n]*\n',b'',b.replace(b'\r\n',b'\n')).strip()
+def deploy(bundle):
+    meta={'entrypoint_path':'index.ts','name':'meet-api','verify_jwt':False}
+    r=call('bundle deploy',edge+'/deploy?slug=meet-api','POST',data={'metadata':json.dumps(meta)},files={'file':('index.ts',bundle,'application/typescript')})
+    assert r.status_code in (200,201,202)
+def probe():
+    origin='https://admin.amazingindex.com'
+    endpoint=url+'/functions/v1/meet-api'
+    def test(path,method='OPTIONS',site=origin):
+        return requests.request(method,endpoint+path,headers={'Origin':site},allow_redirects=False,timeout=16)
+    res=test('/daily-review')
+    return (res.status_code in (200,204) and res.headers.get('access-control-allow-origin')==origin
+        and test('/daily-review','POST').status_code in (401,403)
+        and test('/daily-review','POST','https://example.org').status_code==403
+        and test('/blog','OPTIONS','https://www.amazingindex.com').status_code in (200,204))
 def main():
-    f=call('function registry',edge)
-    if f.status_code==200:
-        rows=f.json()
-        if isinstance(rows,dict): rows=rows.get('data',rows.get('functions',[]))
-        for row in rows:
-            if row.get('slug')=='meet-api' or row.get('name')=='meet-api':
-                print('Check existing gateway',row.get('verify_jwt') is False,str(row.get('version')).isdigit(),row.get('status')=='ACTIVE',flush=True)
-        call('metadata',edge+'/meet-api')
-        call('source',edge+'/meet-api/body')
-    check=sql('owner and deployed inventory',"""select
-       to_regnamespace('lifecycle') is null fresh,
-       exists(select from public.site_owner o join auth.users u on u.id=o.user_id where o.singleton and u.email_confirmed_at is not null
-         and not coalesce(u.is_anonymous,false) and (u.banned_until is null or u.banned_until<=now())) binding,
-       to_regprocedure('public.site_admin_authorize(uuid)') is not null guard,
-       (select count(*)>0 from public.display_items) populated""")
-    assert isinstance(check,list) and len(check)==1
-    assert all(check[0][k] is True for k in ('binding','guard','populated'))
-    if check[0]['fresh']:
-        p=Path('supabase/migrations/20261213060000_daily_lifecycle.sql').read_bytes()
-        assert hashlib.sha256(p).hexdigest()=='958194a4e03969da6c7d66f8688d23310c88fc5314ce0113bd1f7d09c4f21bda'
-        sql('migration','SET lock_timeout = \'4s\';\n'+p.decode())
-    test=sql('published views, grants and review guard',"""select
-      (select count(*) from public.published_display_items)=(select count(*) from public.display_items) intact,
-      (select count(*) from public.published_edition_items)>0 cards,
-      not exists(select from lifecycle.hidden) visible,
-      not has_function_privilege('authenticated','public.daily_owner_action(uuid,text,jsonb)','EXECUTE') closed,
-      not has_table_privilege('anon','public.daily_release_guard','SELECT') private,
-      has_function_privilege('service_role','public.daily_record_review(jsonb,jsonb)','EXECUTE') job,
-      has_table_privilege('service_role','public.published_display_items','SELECT') builds""")
-    assert all(v is True for v in test[0].values())
-    print('Check migration validated')
+    prev=Path('previous.ts').read_bytes()
+    nextcode=Path('website.ts').read_bytes()
+    assert hashlib.sha256(prev).hexdigest()=='7d1d1cfd8829c1388c92fea3e6a10e6dd73047617ed1ea6b534da8bbf8d04680'
+    assert hashlib.sha256(nextcode).hexdigest()=='3e26e32adf093bd56bcf8819332a48911d0213df92d0504ca94ddd3414c65d73'
+    rows=call('gateway',edge).json()
+    current=next(r for r in rows if r.get('slug')=='meet-api')
+    assert current['verify_jwt'] is False and current['status']=='ACTIVE'
+    baseline=load_source()
+    print('Check source type',len(baseline),b'handleBlog' in baseline,b'handlePeoplePhotos' in baseline,b'authorizeSiteOwner' in baseline,b'handleCommunity' in baseline)
+    if normalize(baseline)==normalize(nextcode):
+        assert probe()
+        print('Check already current')
+        return
+    assert normalize(baseline)==normalize(prev)
+    assert b'handleDailyReview' not in baseline
+    assert len(sql('site and review database',"""select 1 from public.daily_release_guard where kind='schema' and value='1'"""))==1
+    deploy(nextcode)
+    for _ in range(12):
+        time.sleep(5)
+        try:
+            if probe() and normalize(load_source())==normalize(nextcode):
+                print('Check deployed and verified')
+                return
+        except Exception:
+            pass
+    if normalize(load_source())==normalize(nextcode):
+        deploy(baseline)
+        print('Check restored previous bundle')
+    raise RuntimeError()
+
 try:
     main()
 except Exception as exc:
