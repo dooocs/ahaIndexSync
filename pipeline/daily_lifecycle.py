@@ -25,7 +25,7 @@ SHANGHAI = ZoneInfo("Asia/Shanghai")
 DAY = timedelta(days=1)
 SITE = "https://www.amazingindex.com"
 PROPERTY = SITE + "/"
-RULE = PROPERTY + "web/final/ga4-events/v5"
+RULE = PROPERTY + "web/final/ga4-events/v6"
 ID = r"[a-zA-Z0-9_-]{1,128}"
 
 
@@ -241,6 +241,14 @@ def decide(items, data, query):
     for item in items:
         pid = item["id"]
         require(re.fullmatch(ID, pid) and pid not in rows, "bad_inventory_id")
+        # The inventory returns [] when a real article has no visible edition card.
+        # A missing or malformed inventory field must not turn into an empty list.
+        dates = item.get("dates")
+        require(
+            isinstance(dates, list)
+            and all(isinstance(d, str) and date.fromisoformat(d).isoformat() == d for d in dates),
+            "bad_inventory_dates",
+        )
         first = item.get("first_public")
         click = max(last.get(pid, ""), item.get("last_click") or "")
         clicks, impressions = totals[pid]
@@ -251,7 +259,7 @@ def decide(items, data, query):
             tag = "KEEP" if clicks else "DATA_ABNORMAL"
         elif has_readership(usage):
             tag = "KEEP"
-        elif not first or not item["dates"] or not item["published"]:
+        elif not first or not item["published"]:
             tag = "DATA_ABNORMAL"
         elif (end - date.fromisoformat(first)).days < 28:
             tag = "PROTECTED"
@@ -261,6 +269,7 @@ def decide(items, data, query):
         rows[pid] = {
             **item,
             **usage,
+            "scope": "edition" if dates else "standalone",
             "last_click": click or None,
             "decision": tag,
             "clicks": clicks,
@@ -296,7 +305,9 @@ def impact(rows, history, day, include_missing=False):
         if row["id"] in ids:
             removed.update(row["dates"])
     empty = sorted(d for d, n in before.items() if removed[d] == n)
-    articles = {r["id"] for r in rows if r["published"] and r["dates"]}
+    # Include every published detail URL in the article limits. Only actual cards
+    # contribute to edition counts and the independent all-editions guard.
+    articles = {r["id"] for r in rows if r["published"]}
     blocked = not articles or not before or ids >= articles or len(empty) == len(before)
     limits = []
     for days, cap in ((0, 5), (30, 10), (90, 20)):
@@ -311,6 +322,7 @@ def impact(rows, history, day, include_missing=False):
             limits.append(str(days or "batch") + ":" + str(cap) + "%")
     return {
         "ids": sorted(ids),
+        "standalone_count": sum(not r["dates"] and r["id"] in ids for r in rows),
         "empty": empty,
         "blocked": blocked,
         "limits": limits,
@@ -400,6 +412,10 @@ def build_report(context, query, now, attempt):
         "comparisons": refs,
         "counts": dict(Counter(r["decision"] for r in rows)),
         "choices": choices,
+        "counts_by_scope": {
+            scope: dict(Counter(r["decision"] for r in rows if r["scope"] == scope))
+            for scope in ("edition", "standalone")
+        },
         "items": rows,
         "inventory": context["inventory"],
     }

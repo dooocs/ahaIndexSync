@@ -154,9 +154,11 @@ def dry_run(csv_path=None):
     print("Read-only preview", report["state"], report["start"], report["end"])
     if os.environ.get("GITHUB_ACTIONS") != "true":
         print("Decisions", report["counts"])
+        print("By scope", report["counts_by_scope"])
     if csv_path is not None:
         fields = (
             "id",
+            "scope",
             "decision",
             "first_public",
             "published",
@@ -164,6 +166,8 @@ def dry_run(csv_path=None):
             "last_click",
             "clicks",
             "impressions",
+            "recheck_clicks",
+            "recheck_impressions",
             "ga4_views",
             "ga4_engaged",
             "site_clicks",
