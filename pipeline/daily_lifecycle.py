@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import time
 import uuid
@@ -12,7 +11,14 @@ from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
-from pipeline.article_traffic import GSC_SCOPE, PACIFIC, authorized, load_traffic, signals
+from pipeline.article_traffic import (
+    GSC_SCOPE,
+    PACIFIC,
+    authorized,
+    has_readership,
+    load_traffic,
+    signals,
+)
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DAY = timedelta(days=1)
@@ -214,8 +220,7 @@ def recheck(query, ids, data):
 
 
 def decide(items, data, query):
-    activity = signals(data, {d: row["ga4"] for d, row in data.items()},
-                       {d: row["events"] for d, row in data.items()})
+    activity = signals(data)
     end = date.fromisoformat(max(data))
     totals = defaultdict(lambda: [0, 0])
     last = {}
@@ -237,7 +242,7 @@ def decide(items, data, query):
             tag = "MANUAL_KEEP"
         elif click >= min(data):
             tag = "KEEP" if clicks else "DATA_ABNORMAL"
-        elif usage["ga4_engaged"] or usage["site_clicks"] or usage["original_clicks"]:
+        elif has_readership(usage):
             tag = "KEEP"
         elif not first or not item["dates"] or not item["published"]:
             tag = "DATA_ABNORMAL"
@@ -327,8 +332,7 @@ def sitemap_ids():
 def collect_sources(query, today):
     data = collect(query, today)
     ga, events, meta = load_traffic(sorted(data))
-    ensure_days = set(ga) == set(events) == set(data)
-    require(ensure_days, "traffic_days_mismatch")
+    require(set(ga) == set(events) == set(data), "traffic_days_mismatch")
     for source in ("ga4", "user_events"):
         require(not meta[source]["issues"], "traffic_incomplete_" + source)
     for d, row in data.items():
@@ -398,7 +402,11 @@ def preview(db, query, now, attempt):
 
 
 def search_query(session):
-    url = "https://www.googleapis.com/webmasters/v3/sites/" + quote(PROPERTY, safe="") + "/searchAnalytics/query"
+    url = (
+        "https://www.googleapis.com/webmasters/v3/sites/"
+        + quote(PROPERTY, safe="")
+        + "/searchAnalytics/query"
+    )
 
     def query(body):
         time.sleep(0.2)

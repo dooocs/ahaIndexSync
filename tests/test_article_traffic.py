@@ -3,7 +3,12 @@ from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from pipeline.article_traffic import (
-    HOST, TRACKING_ORIGIN, bounds, event_page, event_report, ga_report, signals,
+    HOST,
+    TRACKING_ORIGIN,
+    bounds,
+    event_page,
+    event_report,
+    ga_report,
 )
 from pipeline.daily_lifecycle import SITE, collect_sources, compare, decide, impact
 from pipeline.traffic_audit import report_rows, summary
@@ -17,8 +22,10 @@ def response(entries):
         "dimensionHeaders": [{"name": "dateHour"}, {"name": "pagePath"}],
         "metricHeaders": [{"name": "screenPageViews"}, {"name": "engagedSessions"}],
         "rows": [
-            {"dimensionValues": [{"value": hour}, {"value": path}],
-             "metricValues": [{"value": str(views)}, {"value": str(engaged)}]}
+            {
+                "dimensionValues": [{"value": hour}, {"value": path}],
+                "metricValues": [{"value": str(views)}, {"value": str(engaged)}],
+            }
             for hour, path, views, engaged in entries
         ],
     }
@@ -27,19 +34,23 @@ def response(entries):
 class TrafficTest(unittest.TestCase):
     def test_pacific_boundaries_and_pagination(self):
         days = ["2026-12-10"]
-        payload = response([
-            ("2026121015", "/article/a", 99, 1),
-            ("2026121016", "/article/a", 2, 0),
-            ("2026121105", "/article/a/index.html", 3, 1),
-            ("2026121115", "/article/b/", 1, 0),
-            ("2026121115", "/article/", 4, 1),
-            ("2026121116", "/article/b", 99, 1),
-        ])
+        payload = response(
+            [
+                ("2026121015", "/article/a", 99, 1),
+                ("2026121016", "/article/a", 2, 0),
+                ("2026121105", "/article/a/index.html", 3, 1),
+                ("2026121115", "/article/b/", 1, 0),
+                ("2026121115", "/article/", 4, 1),
+                ("2026121116", "/article/b", 99, 1),
+            ]
+        )
 
         def fetch(body):
-            self.assertEqual(body["dimensionFilter"]["andGroup"]["expressions"][0]["filter"]["stringFilter"]["value"], HOST)
+            self.assertEqual(
+                body["dimensionFilter"]["andGroup"]["expressions"][0]["filter"]["stringFilter"]["value"], HOST
+            )
             start = int(body["offset"])
-            return dict(payload, rows=payload["rows"][start:start + 2])
+            return dict(payload, rows=payload["rows"][start : start + 2])
 
         ga, meta = ga_report(fetch, days, 2)
         self.assertEqual(ga[days[0]], {"a": [5, True], "b": [1, False]})
@@ -80,7 +91,7 @@ class TrafficTest(unittest.TestCase):
 
         def read(start, stop, offset, size):
             self.assertEqual(stop - start, timedelta(hours=49))
-            return entries[offset:offset + 1], 3
+            return entries[offset : offset + 1], 3
 
         events, meta = event_report(read, days)
         self.assertEqual(events, {days[0]: {"a": [1, 0]}, days[1]: {"a": [0, 1]}})
@@ -121,9 +132,10 @@ class TrafficTest(unittest.TestCase):
         self.assertEqual(rows[0]["original_clicks"], 2)
 
     def test_bad_coverage_fails_closed(self):
-        with patch("pipeline.daily_lifecycle.collect", return_value=data()), patch(
-            "pipeline.daily_lifecycle.load_traffic"
-        ) as load:
+        with (
+            patch("pipeline.daily_lifecycle.collect", return_value=data()),
+            patch("pipeline.daily_lifecycle.load_traffic") as load,
+        ):
             empty = {d: {} for d in data()}
             for source in ["ga4", "user_events"]:
                 meta = {"ga4": {"issues": []}, "user_events": {"issues": []}}
@@ -131,5 +143,6 @@ class TrafficTest(unittest.TestCase):
                 load.return_value = empty, empty, meta
                 with self.assertRaisesRegex(ValueError, "traffic_incomplete"):
                     collect_sources(None, END)
+            load.return_value = {}, empty, meta
             with self.assertRaisesRegex(ValueError, "days_mismatch"):
-                signals(data(), {}, empty)
+                collect_sources(None, END)

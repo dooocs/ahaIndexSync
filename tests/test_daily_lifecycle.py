@@ -20,7 +20,10 @@ URL = SITE + "/article/a"
 
 
 def data(end=END):
-    return {d: {"site": [2, 100], "ga4": {}, "events": {}, "urls": {URL: [0, 4], SITE: [2, 96]}} for d in window(end)}
+    return {
+        d: {"site": [2, 100], "ga4": {}, "events": {}, "urls": {URL: [0, 4], SITE: [2, 96]}}
+        for d in window(end)
+    }
 
 
 def item(pid, days=40, click=None):
@@ -57,8 +60,7 @@ class Lifecycle(unittest.TestCase):
 
     def test_three_windows(self):
         history = [
-            {"run_day": str(END - i * DAY), "rule": RULE, "snapshot": data(END - i * DAY)}
-            for i in [1, 2]
+            {"run_day": str(END - i * DAY), "rule": RULE, "snapshot": data(END - i * DAY)} for i in [1, 2]
         ]
         missing, problems, refs = checks(data(), history, END)
         self.assertFalse(missing or problems)
@@ -117,9 +119,7 @@ class Lifecycle(unittest.TestCase):
             pages(lambda _: {}, str(END), str(END))
 
     def test_no_refill_missing_id(self):
-        self.assertEqual(
-            decide([dict(item("a"), dates=[])], data(), query)[0]["decision"], "DATA_ABNORMAL"
-        )
+        self.assertEqual(decide([dict(item("a"), dates=[])], data(), query)[0]["decision"], "DATA_ABNORMAL")
 
     def test_end_to_end_preview_no_publish(self):
         from datetime import datetime
@@ -156,14 +156,16 @@ class Lifecycle(unittest.TestCase):
             "inventory": "v1",
             "items": [dict(item(x), first_public=None) for x in ["a", "b"]],
             "applied": [],
-            "history": [
-                {"run_day": str(day - n * DAY), "rule": RULE, "snapshot": previous} for n in [1, 2]
-            ],
+            "history": [{"run_day": str(day - n * DAY), "rule": RULE, "snapshot": previous} for n in [1, 2]],
         }
-        volumes = ({d: {} for d in days}, {d: {} for d in days},
-                   {"ga4": {"issues": []}, "user_events": {"issues": []}})
-        with patch("pipeline.daily_lifecycle.sitemap_ids", return_value={"a", "b"}), patch(
-            "pipeline.daily_lifecycle.load_traffic", return_value=volumes
+        volumes = (
+            {d: {} for d in days},
+            {d: {} for d in days},
+            {"ga4": {"issues": []}, "user_events": {"issues": []}},
+        )
+        with (
+            patch("pipeline.daily_lifecycle.sitemap_ids", return_value={"a", "b"}),
+            patch("pipeline.daily_lifecycle.load_traffic", return_value=volumes),
         ):
             preview(db, google, now, "test")
         self.assertEqual(

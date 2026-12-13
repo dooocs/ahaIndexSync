@@ -1,11 +1,12 @@
 """Read aggregate GA4 usage and first-party events. Never use an edition date as event time."""
+
 from __future__ import annotations
 
-import os
 import json
+import os
 import re
 from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
@@ -30,12 +31,17 @@ def authorized(name, scope):
     from urllib3.util.retry import Retry
 
     info = json.loads(os.environ[name])
-    ensure(info.get("type") == "authorized_user" and info.get("scopes") == [scope]
-           and info.get("token_uri") == "https://oauth2.googleapis.com/token", "wrong_scope_" + name)
+    ensure(
+        info.get("type") == "authorized_user"
+        and info.get("scopes") == [scope]
+        and info.get("token_uri") == "https://oauth2.googleapis.com/token",
+        "wrong_scope_" + name,
+    )
     creds = Credentials.from_authorized_user_info(info, scopes=[scope])
     session = AuthorizedSession(creds)
-    retry = Retry(total=3, backoff_factor=2, allowed_methods=["GET", "POST"],
-                  status_forcelist=[429, 500, 502, 503, 504])
+    retry = Retry(
+        total=3, backoff_factor=2, allowed_methods=["GET", "POST"], status_forcelist=[429, 500, 502, 503, 504]
+    )
     session.mount("https://", HTTPAdapter(max_retries=retry))
     return session
 
@@ -56,8 +62,10 @@ def ga_client(session, property_id):
 def bounds(days):
     start, end = date.fromisoformat(min(days)), date.fromisoformat(max(days))
     ensure(len(days) == (end - start).days + 1, "traffic_date_gap")
-    return (datetime.combine(start, datetime.min.time(), PACIFIC),
-            datetime.combine(end + DAY, datetime.min.time(), PACIFIC))
+    return (
+        datetime.combine(start, datetime.min.time(), PACIFIC),
+        datetime.combine(end + DAY, datetime.min.time(), PACIFIC),
+    )
 
 
 def ga_report(query, days, page_size=20000):
@@ -69,11 +77,28 @@ def ga_report(query, days, page_size=20000):
         "dateRanges": [{"startDate": str(start.date() - DAY), "endDate": str(stop.date())}],
         "dimensions": [{"name": name} for name in dimensions],
         "metrics": [{"name": name} for name in metrics],
-        "dimensionFilter": {"andGroup": {"expressions": [
-            {"filter": {"fieldName": "hostName", "stringFilter": {"matchType": "EXACT", "value": HOST}}},
-            {"filter": {"fieldName": "pagePath", "stringFilter": {
-                "matchType": "BEGINS_WITH", "value": "/article/", "caseSensitive": True}}},
-        ]}},
+        "dimensionFilter": {
+            "andGroup": {
+                "expressions": [
+                    {
+                        "filter": {
+                            "fieldName": "hostName",
+                            "stringFilter": {"matchType": "EXACT", "value": HOST},
+                        }
+                    },
+                    {
+                        "filter": {
+                            "fieldName": "pagePath",
+                            "stringFilter": {
+                                "matchType": "BEGINS_WITH",
+                                "value": "/article/",
+                                "caseSensitive": True,
+                            },
+                        }
+                    },
+                ]
+            }
+        },
         "orderBys": [{"dimension": {"dimensionName": name}} for name in dimensions],
         "limit": str(page_size),
     }
@@ -85,15 +110,22 @@ def ga_report(query, days, page_size=20000):
     while True:
         response = query(dict(body, offset=str(len(seen))))
         meta = response["metadata"]
-        if meta.get("dataLossFromOtherRow") or meta.get("samplingMetadatas") or meta.get("subjectToThresholding"):
+        if (
+            meta.get("dataLossFromOtherRow")
+            or meta.get("samplingMetadatas")
+            or meta.get("subjectToThresholding")
+        ):
             issues.add("ga4_limited")
         if zone is None:
             zone = ZoneInfo(meta["timeZone"])
             ensure(all(x.astimezone(zone).minute == 0 for x in (start, stop)), "ga4_fractional_timezone")
             total = response["rowCount"]
         ensure(meta["timeZone"] == zone.key and total == response["rowCount"], "ga4_changed")
-        ensure([h["name"] for h in response["dimensionHeaders"]] == dimensions
-               and [h["name"] for h in response["metricHeaders"]] == metrics, "ga4_schema")
+        ensure(
+            [h["name"] for h in response["dimensionHeaders"]] == dimensions
+            and [h["name"] for h in response["metricHeaders"]] == metrics,
+            "ga4_schema",
+        )
         rows = response.get("rows", [])
         ensure(rows and len(seen) + len(rows) <= total, "ga4_missing_rows")
         for row in rows:
@@ -134,24 +166,32 @@ def event_page(session, base, key):
             ("created_at", "lt." + stop.isoformat()),
             ("event_type", "in.(" + ",".join(EVENTS) + ")"),
             ("order", "created_at.asc,item_id.asc,event_type.asc"),
-            ("offset", str(offset)), ("limit", str(limit)),
+            ("offset", str(offset)),
+            ("limit", str(limit)),
         ]
-        response = session.get(base.rstrip("/") + "/rest/v1/user_events", params=params,
-                               headers=headers, timeout=45, allow_redirects=False)
+        response = session.get(
+            base.rstrip("/") + "/rest/v1/user_events",
+            params=params,
+            headers=headers,
+            timeout=45,
+            allow_redirects=False,
+        )
         if response.status_code not in (200, 206):
             raise ValueError(f"user_events_http_{response.status_code}")
         span = response.headers.get("Content-Range", "")
         rows = response.json()
         first, sep, count = span.partition("/")
         ensure(sep and count.isdigit(), "events_count_missing")
-        ensure(first == f"{offset}-{offset + len(rows) - 1}" or (first == "*" and not rows),
-               "events_wrong_range")
+        ensure(
+            first == f"{offset}-{offset + len(rows) - 1}" or (first == "*" and not rows), "events_wrong_range"
+        )
         return rows, int(count)
+
     return read
 
 
 def event_report(read, days, page_size=1000):
-    start, stop = (v.astimezone(timezone.utc) for v in bounds(days))
+    start, stop = (v.astimezone(UTC) for v in bounds(days))
     result = {d: {} for d in days}
     coverage = Counter()
     offset = 0
@@ -163,7 +203,7 @@ def event_report(read, days, page_size=1000):
         ensure(total == count and offset + len(rows) <= total, "events_changed")
         ensure(rows or offset == total, "events_truncated")
         for row in rows:
-            stamp = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
+            stamp = datetime.fromisoformat(row["created_at"])
             ensure(stamp.tzinfo and start <= stamp < stop, "events_outside_window")
             day = str(stamp.astimezone(PACIFIC).date())
             pid, event = row["item_id"], row["event_type"]
@@ -190,22 +230,28 @@ def load_traffic(days):
     with authorized("GA4_OAUTH_JSON", SCOPE) as session:
         ga, ga_meta = ga_report(ga_client(session, os.environ["GA4_PROPERTY_ID"]), days)
     with requests.Session() as session:
-        session.mount("https://", HTTPAdapter(max_retries=Retry(
-            total=3, backoff_factor=1, status_forcelist=[429, 500, 502, 503, 504])))
+        session.mount(
+            "https://",
+            HTTPAdapter(
+                max_retries=Retry(total=3, backoff_factor=1, status_forcelist=[429, 500, 502, 503, 504])
+            ),
+        )
         read = event_page(session, os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_ROLE_KEY"])
         events, event_meta = event_report(read, days)
     return ga, events, {"ga4": ga_meta, "user_events": event_meta}
 
 
-def signals(days, ga, events):
-    ensure(set(ga) == set(events) == set(days), "traffic_days_mismatch")
+def has_readership(values):
+    return bool(values["ga4_engaged"] or values["site_clicks"] or values["original_clicks"])
+
+
+def signals(days):
     out = defaultdict(lambda: {"ga4_views": 0, "ga4_engaged": False, "site_clicks": 0, "original_clicks": 0})
     for d in days:
-        for pid, (views, engaged) in ga[d].items():
+        for pid, (views, engaged) in days[d]["ga4"].items():
             out[pid]["ga4_views"] += views
             out[pid]["ga4_engaged"] |= engaged
-        for pid, (clicks, original) in events[d].items():
+        for pid, (clicks, original) in days[d]["events"].items():
             out[pid]["site_clicks"] += clicks
             out[pid]["original_clicks"] += original
     return out
-

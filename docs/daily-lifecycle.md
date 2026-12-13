@@ -6,7 +6,7 @@
 
 1. 在隔离库应用 ahaIndex2 的站主绑定和本仓库的 `supabase/migrations/20261213060000_daily_lifecycle.sql`。目标是同一个已整合的阿里云实例，需要 `site_owner`、`site_admin_authorize` 和 `display_items`。本功能独立于 #52 的 28 天搜索表现报表。迁移不会改写原始日报，私有表放在 lifecycle schema，公开的构建视图和 RPC 仅供 service_role 使用。
 2. 核对初始可见清单、重复 ID、Hacker News 排序和已部署 sitemap。先部署数据库，再部署 ahaIndex2 的 meet-api 更新和站点代码。前台的 main 合并会触发构建。未安装视图时构建应失败。后台 ahaAdmin 的「展示 → 日报清理」最后上线。
-3. 配置或核实现有 Actions 变量 CONSOLIDATED_SUPABASE_URL 与密钥 CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY。设置两个独立的个人只读 OAuth Secret `GSC_OAUTH_JSON` 和 `GA4_OAUTH_JSON`，分别使用 webmasters.readonly 和 analytics.readonly。变量 `GA4_PROPERTY_ID` 使用 AmazingIndex 对应的数字 ID。凭据只在采集步骤读取。
+3. 配置或核实现有 Actions 变量 CONSOLIDATED_SUPABASE_URL 与密钥 CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY。设置两个独立的个人只读 OAuth Secret `GSC_OAUTH_JSON` 和 `GA4_OAUTH_JSON`，分别使用 webmasters.readonly 和 analytics.readonly。变量 `GA4_PROPERTY_ID` 使用 AmazingIndex 对应的数字 ID。使用 Python 3.12，凭据只在采集步骤读取。
 4. 在默认分支手动运行「日报文章下线预演」，正常后设置 Actions 变量 DAILY_LIFECYCLE=preview 启用北京时间 18:35 的计划。每天重新请求 90 个已定稿自然日，前两天只能预览，重跑不增加天数。每周复核最近一份报告。任务不触发站点发布。
 5. 首批核对文章、日期、保护期、历史点击和发布数量。确认清单后，单独点击发布此批。正式执行共用前台生产发布锁，只接受当天有效审批及匹配的清单。恢复按原批次或单篇生成单独待发布清单，恢复后人工保留。已批准未发布的下线批次会在下次同步时失效。
 
@@ -24,7 +24,7 @@
 - 本站通过已有 Supabase REST 接口查询 user_events，依据 created_at 过滤半开时间区间，覆盖夏令时切换。snapshot_date 仅代表日报日期。只读取文章 ID、事件时间和类型，按时间与文章排序并核对分页总数。click 为打开文章，click_original 为点击原文，两者任一发生均保留。impression 只用于检查数据覆盖。
 - 文章记录中的 clicks、impressions 和 last_click 保留原有搜索含义。ga4_views、ga4_engaged、site_clicks 和 original_clicks 分别记录其他来源。三路数据存在重叠，使用并集。无搜索记录的文章同样适用阅读保护。保护不代表排除了所有机器人活动。
 - 任一来源查询失败、采样、受阈值限制、天数不全、重复或截断时停止预演。连续预演比较相交日期；已观察到的互动或站内点击丢失会阻止审批。两个候选范围都不会将有阅读信号的文章列为下线候选。
-- 使用 `python -m pipeline.traffic_audit` 仅查询并交叉验证，无需运行写入数据库的预演。只读检查使用与预演相同的环境变量，在对照表中只统计 Search Console 返回过的文章。仅凭没观察到阅读信号不能判断文章可下线。
+- 使用 `python -m pipeline.traffic_audit` 仅查询并交叉验证，按需附加 `--csv <新文件路径>` 导出文章汇总，无需运行写入数据库的预演。只读检查使用与预演相同的环境变量，在对照表中只统计 Search Console 返回过的文章。仅凭没观察到阅读信号不能判断文章可下线。
 
 ## 核验
 
