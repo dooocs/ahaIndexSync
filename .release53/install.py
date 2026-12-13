@@ -21,6 +21,21 @@ def load_source():
     r=call('edge source',edge+'/meet-api/body')
     assert r.status_code==200
     data=r.content
+    if data.startswith(b'ESZIP'):
+        found=[]
+        for m in re.finditer(rb'"sourcesContent"\s*:\s*',data):
+            try:
+                values=json.JSONDecoder().raw_decode(data[m.end():].decode('utf-8','replace'))[0]
+                found.extend(s.encode() for s in values if isinstance(s,str) and 'handleCommunity' in s and 'handleBlog' in s)
+            except ValueError: pass
+        print('Check map',len(found),data.count(b'sourcesContent'))
+        if len(found)==1: return found[0]
+        for marker in (b'// src/lib/blog-content.ts', b'var BLOG_MEDIA_BUCKET', b'const BLOG_MEDIA_BUCKET'):
+            pos=data.find(marker)
+            if pos>0 and pos<len(data)//2:
+                print('Check compiled length',pos,data.find(b'\0',pos)-pos)
+                break
+        raise ValueError()
     if data.startswith(b'PK'):
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             matches=[n for n in z.namelist() if n.endswith('index.ts')]
@@ -81,6 +96,10 @@ def main():
         assert probe()
         print('Check already current')
         return
+    if normalize(baseline)!=normalize(prev):
+        import difflib
+        diff=list(difflib.SequenceMatcher(None,normalize(prev).splitlines(),normalize(baseline).splitlines(),autojunk=False).get_opcodes())
+        print('Check differences',[(op,i,j,k,l) for op,i,j,k,l in diff if op!='equal'][:6])
     assert normalize(baseline)==normalize(prev)
     assert b'handleDailyReview' not in baseline
     assert len(sql('site and review database',"""select 1 from public.daily_release_guard where kind='schema' and value='1'"""))==1
