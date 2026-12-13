@@ -25,7 +25,7 @@ SHANGHAI = ZoneInfo("Asia/Shanghai")
 DAY = timedelta(days=1)
 SITE = "https://www.amazingindex.com"
 PROPERTY = SITE + "/"
-RULE = PROPERTY + "web/final/ga4-events/v3"
+RULE = PROPERTY + "web/final/ga4-events/v4"
 ID = r"[a-zA-Z0-9_-]{1,128}"
 
 
@@ -175,7 +175,7 @@ def compare(current, past):
                     source == "events" and any(a > b for a, b in zip(old_values, new_values))
                 ):
                     issues.append(f"{d}:lost_{source}:{pid}")
-    # A correction can remove the second view even if neither day had two views on its own.
+    # Check the protection threshold across all shared days, allowing older views to expire.
     for pid, views in old_views.items():
         if new_views[pid] < GA4_KEEP_VIEWS <= views:
             issues.append(f"lost_ga4_views:{pid}")

@@ -16,7 +16,7 @@ HOST = "www.amazingindex.com"
 TRACKING_ORIGIN = "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net"
 ARTICLE = re.compile(r"/article/([A-Za-z0-9_-]{1,128})(?:/index\.html|/)?")
 EVENTS = ("impression", "click", "click_original")
-GA4_KEEP_VIEWS = 2
+GA4_KEEP_VIEWS = 5
 DAY = timedelta(days=1)
 
 
