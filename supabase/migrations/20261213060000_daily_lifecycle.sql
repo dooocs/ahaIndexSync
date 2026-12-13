@@ -140,8 +140,8 @@ begin
  select * into r from lifecycle.reviews order by started desc limit 1;
  if op='report' then
   return jsonb_build_object('state',r.state,'review',case when r.report ? 'items' then r.report end,'failure',r.report->>'failure',
-    'history',coalesce((select jsonb_agg(to_jsonb(t)) from (select id,created,state,operation,choice,ids,empty_days,finished
-      from lifecycle.batches order by created desc limit 50) t),'[]'),
+    'history',coalesce((select jsonb_agg(to_jsonb(t)) from (select h.id,h.created,h.state,h.operation,h.choice,h.ids,h.empty_days,h.finished
+      from lifecycle.batches h order by h.created desc limit 50) t),'[]'),
     'offline',coalesce((select jsonb_object_agg(pid,offline_batch) from lifecycle.articles where offline_batch is not null),'{}'));
  elsif op='approve' then
   if r.id is distinct from (payload->>'review')::uuid or r.state is distinct from 'ready'

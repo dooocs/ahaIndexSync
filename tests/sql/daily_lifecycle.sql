@@ -27,5 +27,6 @@ begin
  perform public.daily_release(bid,'begin');
  perform public.daily_release(bid,'commit');
  if (select count(*) from public.published_edition_items)<>4 or (select count(*) from public.display_items)<>5 then raise exception 'restore'; end if;
+ if jsonb_array_length(public.daily_owner_action(owner_id,'report','{}')->'history')<>2 then raise exception 'report'; end if;
  if (select count(*) from lifecycle.batches where state='applied')<>2 then raise exception 'audit'; end if;
 end $$;
