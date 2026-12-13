@@ -10,6 +10,7 @@ import requests
 from supabase import Client
 from pipeline.config_loader import PipelineConfig
 from infra.time_utils import get_today_str
+from stages.daily_deals import save_deals
 
 
 def run_archive(
@@ -30,14 +31,14 @@ def run_archive(
         monthly = _generate_monthly(sb, today, config)
 
     print("=== 归档完成 ===")
-    return {"daily": 1 if daily else 0, "weekly": 1 if weekly else 0, "monthly": 1 if monthly else 0}
+    return {"daily": 1 if daily else 0, "deal_count": daily["deal_count"] if daily else 0, "weekly": 1 if weekly else 0, "monthly": 1 if monthly else 0}
 
 
 def _generate_daily(sb: Client, target: datetime.date, *, expected_item_count: int | None = None) -> dict | None:
     target_str = str(target)
     resp = (
         sb.table('display_items')
-        .select('rank, processed_title, source_name, tags, aha_index, display_metrics', count='exact')
+        .select('rank, processed_title, source_name, tags, aha_index, display_metrics, original_url', count='exact')
         .eq('snapshot_date', target_str).order('rank').execute()
     )
     items = resp.data
@@ -107,8 +108,9 @@ def _generate_daily(sb: Client, target: datetime.date, *, expected_item_count: i
     saved = sb.table('daily_archives').upsert(row).select('snapshot_date,item_count').execute().data
     if saved != [{'snapshot_date': target_str, 'item_count': len(items)}]:
         raise RuntimeError(f"{target_str} daily_archives 未确认写入 {len(items)} 条内容")
+    deal_count = save_deals(sb, target, items)
     print(f"[daily] ✓ {target_str} | score={today_score} items={len(items)} | p90d={percentile_90d} tier={percentile_tier} sample={sample_size}")
-    return row
+    return {**row, "deal_count": deal_count}
 
 
 def _generate_weekly(sb: Client, today: datetime.date) -> dict | None:

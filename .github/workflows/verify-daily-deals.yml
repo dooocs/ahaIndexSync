@@ -1,0 +1,45 @@
+name: Preview daily deals (read only)
+on:
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: '只读预览日报优惠，填写 YYYY-MM-DD'
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'dooocs/ahaIndexSync' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest tests.test_daily_deals tests.test_daily_publication
+      - name: Read candidates and preview the selection without publishing
+        env:
+          TZ: Asia/Shanghai
+          EDITION: ${{ inputs.edition }}
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          from datetime import date
+          from pipeline.runner import get_supabase
+          from stages.daily_deals import preview_deals
+
+          day = date.fromisoformat(os.environ["EDITION"])
+          sb = get_supabase()
+          stories = sb.table("display_items").select("processed_title,original_url").eq("snapshot_date", str(day)).execute().data
+          picks = preview_deals(sb, day, stories)
+          print(f"{day} · 只读预览 · 正文 {len(stories)} 条 · 优惠 {len(picks)} 条")
+          for index, pick in enumerate(picks, 1):
+              print(f"{index}. {pick['source']} · {pick['title']}")
+          PY
