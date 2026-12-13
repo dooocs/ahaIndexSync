@@ -70,6 +70,22 @@ class DailyPublicationTests(unittest.TestCase):
         self.assertIn("::warning::pipeline_runs run-1 的 success", self.log.getvalue())
         self.assertEqual(self.runs.update.call_args.args[0]["status"], "success")
 
+    def test_optional_deals_failure_does_not_block_or_recount_the_edition(self):
+        self.date = "2026-12-14"
+        self.saved.data = [{"snapshot_date": self.date, "item_count": 1}]
+        # The first edition also closes the prior calendar week.
+        self.archive.select.return_value.gte.return_value.lte.return_value.order.return_value.execute.return_value.data = [
+            {"snapshot_date": "2026-12-13", "item_count": 20, "aha_score": 52},
+        ]
+        self.sb.rpc.side_effect = RuntimeError("unavailable")
+        with patch.object(sys, "argv", ["main.py", "--date", self.date]):
+            main.main()
+        self.assertIn("优惠精选异常", self.log.getvalue())
+        self.assertEqual(self.output.read_text(), "publish_ready=true\n")
+        row = self.archive.upsert.call_args.args[0]
+        self.assertEqual((row["item_count"], row["aha_score"]), (1, 50))
+        self.archive.update.assert_not_called()
+
     def test_incomplete_or_stale_ranking_cannot_publish(self):
         for ranked, counted in ((0, 1), (2, 1), (1, 2)):
             with self.subTest(ranked=ranked, counted=counted):

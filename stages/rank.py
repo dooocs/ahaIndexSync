@@ -12,6 +12,7 @@ from pipeline.config_loader import PipelineConfig, RankGroupConfig, TagSlotConfi
 from infra.db import table_names, item_enrichments_table
 from infra.llm import _model_extra_body, _handle_invalid_temperature, _resolve_temperature, make_llm_client
 from infra.time_utils import today_str
+from stages.daily_deals import FIRST_EDITION
 
 def _is_valid_display_row(row: dict) -> bool:
     """校验 row 是否满足 display_items 表的 DB 约束。
@@ -384,8 +385,13 @@ def _ai_score(
         all_records.extend(batch_records)
 
     all_records.sort(key=lambda r: r.get("ai_score") or 0, reverse=True)
-    for i in range(min(limit, len(all_records))):
-        all_records[i]["selected"] = True
+    # The supplement has its own supply. Fill every ordinary group from the
+    # next highest ranked stories, keeping the full record list for audit.
+    regular = all_records
+    if today_str() >= FIRST_EDITION.isoformat():
+        regular = [r for r in all_records if "deal" not in (r.get("tags") or [])]
+    for record in regular[:limit]:
+        record["selected"] = True
 
     selected = [r["item"] for r in all_records if r["selected"]]
     for r in all_records:
@@ -525,7 +531,8 @@ def run_rank(
             group_candidates, group_cfg.group_name, group_cfg.limit,
             config, api_key, enrichment_map,
         )
-        all_records.extend(records)
+        # Also block replacement via legacy deal slots or a second tag.
+        all_records.extend(r for r in records if today < FIRST_EDITION.isoformat() or "deal" not in (r.get("tags") or []))
 
         for r in records:
             action = "selected" if r["selected"] else "filtered_by_ai"
