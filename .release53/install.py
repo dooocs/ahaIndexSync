@@ -56,7 +56,26 @@ def main():
     rows=call('gateway',edge).json()
     current=next(r for r in rows if r.get('slug')=='meet-api')
     assert current['verify_jwt'] is False and current['status']=='ACTIVE'
+    report=sql('review and inventory readback',"""with r as (select * from lifecycle.reviews order by started desc limit 1)
+      select state='warming' as warming,
+      day=(now() at time zone 'Asia/Shanghai')::date as current_day,
+      (select count(*) from jsonb_object_keys(snapshot))=90 as complete,
+      jsonb_array_length(report->'missing')=2 as needs_days,
+      (report->'choices'->'standard'->>'blocked')::boolean is false as scoped,
+      report->>'inventory'=lifecycle.fingerprint() as intact,
+      not exists(select from lifecycle.hidden) as visible,
+      not exists(select from lifecycle.batches) as no_release,
+      (select string_agg(pid,',' order by pid collate "C") from jsonb_array_elements_text(report->'choices'->'standard'->'ids') pid) as plan
+      from r""")[0]
+    plan=report.pop('plan')
+    print('Check snapshot',*[v is True for v in report.values()])
+    print('Check previous candidate match',hashlib.sha256((plan or '').encode()).hexdigest()=='d74a6f4ed8976b2be9f169c3abab9dc49994c9b16b28fc5a84d73df2eb52050b')
     baseline=load_source()
+    print('Check format',*[baseline.startswith(k) for k in (b'ESZIP',b'--',b'//',b'import',b'function',b'var ',b'{',b'Deno',b'export')])
+    print('Check encoding',baseline.count(b'\0')>0,b'Content-Disposition' in baseline,b'index.ts' in baseline,b'file://' in baseline,b'base64' in baseline)
+    print('Check old sources',baseline.find(prev),baseline.find(prev.strip()),baseline.find(prev[:100]),baseline.find(prev[-100:]),baseline.count(b'handleCommunity'),baseline.count(b'Deno.serve'))
+    print('Check inherited paths',*[item in baseline for item in (b'/dark-room',b'/blog',b'/people-photos',b'/daily-review',b'handleFeed',b'handleMeet')])
+    print('Check token overlap',sum(line in baseline for line in prev.splitlines()),len(prev.splitlines()))
     print('Check source type',len(baseline),b'handleBlog' in baseline,b'handlePeoplePhotos' in baseline,b'authorizeSiteOwner' in baseline,b'handleCommunity' in baseline)
     if normalize(baseline)==normalize(nextcode):
         assert probe()
