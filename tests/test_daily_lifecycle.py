@@ -20,7 +20,10 @@ URL = SITE + "/article/a"
 
 
 def data(end=END):
-    return {d: {"site": [2, 100], "urls": {URL: [0, 4], SITE: [2, 96]}} for d in window(end)}
+    return {
+        d: {"site": [2, 100], "ga4": {}, "events": {}, "urls": {URL: [0, 4], SITE: [2, 96]}}
+        for d in window(end)
+    }
 
 
 def item(pid, days=40, click=None):
@@ -57,8 +60,7 @@ class Lifecycle(unittest.TestCase):
 
     def test_three_windows(self):
         history = [
-            {"run_day": str(END - i * DAY), "rule": RULE, "snapshot": data(END - i * DAY)}
-            for i in [1, 2]
+            {"run_day": str(END - i * DAY), "rule": RULE, "snapshot": data(END - i * DAY)} for i in [1, 2]
         ]
         missing, problems, refs = checks(data(), history, END)
         self.assertFalse(missing or problems)
@@ -117,15 +119,13 @@ class Lifecycle(unittest.TestCase):
             pages(lambda _: {}, str(END), str(END))
 
     def test_no_refill_missing_id(self):
-        self.assertEqual(
-            decide([dict(item("a"), dates=[])], data(), query)[0]["decision"], "DATA_ABNORMAL"
-        )
+        self.assertEqual(decide([dict(item("a"), dates=[])], data(), query)[0]["decision"], "DATA_ABNORMAL")
 
     def test_end_to_end_preview_no_publish(self):
         from datetime import datetime
         from unittest.mock import Mock, patch
 
-        from pipeline.daily_lifecycle import SHANGHAI, preview
+        from pipeline.daily_lifecycle import SHANGHAI, build_report, preview
 
         now = datetime.now(SHANGHAI)
         day = now.date()
@@ -150,19 +150,37 @@ class Lifecycle(unittest.TestCase):
 
         db = Mock()
         previous = collect(google, day)
+        for row in previous.values():
+            row.update(ga4={}, events={})
         db.rpc.return_value.execute.return_value.data = {
             "inventory": "v1",
             "items": [dict(item(x), first_public=None) for x in ["a", "b"]],
             "applied": [],
-            "history": [
-                {"run_day": str(day - n * DAY), "rule": RULE, "snapshot": previous} for n in [1, 2]
-            ],
+            "history": [{"run_day": str(day - n * DAY), "rule": RULE, "snapshot": previous} for n in [1, 2]],
         }
-        with patch("pipeline.daily_lifecycle.sitemap_ids", return_value={"a", "b"}):
+        volumes = (
+            {d: {} for d in days},
+            {d: {} for d in days},
+            {"ga4": {"issues": []}, "user_events": {"issues": []}},
+        )
+        with (
+            patch("pipeline.daily_lifecycle.sitemap_ids", return_value={"a", "b"}),
+            patch("pipeline.daily_lifecycle.load_traffic", return_value=volumes),
+        ):
+            context = db.rpc.return_value.execute.return_value.data
+            cold = dict(context, history=[])
+            readonly, _ = build_report(cold, google, now, "read-only")
+            db.rpc.assert_not_called()
+            self.assertEqual(readonly["state"], "warming")
+            self.assertEqual(len(readonly["missing"]), 2)
+            self.assertIsNone(cold["items"][0]["first_public"])
+            self.assertEqual(readonly["items"][0]["first_public"], min(days))
             preview(db, google, now, "test")
         self.assertEqual(
             [c.args[0] for c in db.rpc.call_args_list], ["daily_review_context", "daily_record_review"]
         )
         report = db.rpc.call_args.args[1]["report"]
         self.assertEqual(report["state"], "ready")
+        self.assertEqual(report["items"], readonly["items"])
+        self.assertEqual(report["choices"], readonly["choices"])
         self.assertEqual(report["choices"]["standard"]["ids"], ["a"])
