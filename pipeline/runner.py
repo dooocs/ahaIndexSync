@@ -126,7 +126,6 @@ def run_pipeline(
                 sb, config, snapshot_date=snapshot_date, expected_item_count=stats["ranked"],
             )
             stats["archived"] = archive_stats.get("daily", 0)
-            stats["deal_count"] = archive_stats.get("deal_count", 0)
 
     except Exception as e:
         stats["errors"] += 1
