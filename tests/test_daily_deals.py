@@ -62,8 +62,12 @@ class DealReviewTests(unittest.TestCase):
 
     def test_local_coupon_amount_geography_threshold_and_duplicate(self):
         r = coupon("上海市", conditions="每人一次，在参与商家下单时使用")
+        detail = "参与入口 在活动页点击领取满30减8元券 覆盖范围 上海市 覆盖城市 上海 热门亮点 活动规则 1 每人仅限一次 权益说明"
+        evidence = {"issuer": {r["url"]: detail}}
+        self.assertFalse(evaluate([r], AT, {})[0])
+        self.assertFalse(evaluate([r], AT, {"issuer": {r["url"]: detail + " 领取入口需在App内核实"}})[0])
         offers, audit = evaluate([r, r, dict(r, content="满30减8元或满100减50元"),
-                                  dict(r, title="最高满30减8元"), dict(r, url="https://source.meituan.com.evil.test/a")], AT, {})
+                                  dict(r, title="最高满30减8元"), dict(r, url="https://source.meituan.com.evil.test/a")], AT, evidence)
         self.assertEqual(len(offers), 1)
         self.assertEqual((offers[0]["eligibility"], offers[0]["benefit"]), ("上海市", "满 30 元减 8 元"))
         self.assertEqual([a["status"] for a in audit], ["入选", "重复", "待核实", "待核实", "待核实"])
@@ -85,6 +89,8 @@ class DealReviewTests(unittest.TestCase):
         def approved(row, data):
             return evaluate([row], AT, {"apps": {"123456789": data}})[0]
         self.assertEqual(len(approved(r, app)), 1)
+        self.assertFalse(approved(dict(r, deal={**r["deal"], "original_price_text": "$5.99"}), app))
+        self.assertFalse(approved(r, dict(app, description="必须订阅才能使用")))
         for changed in (dict(app, price=3), dict(app, currency="USD"), dict(app, trackViewUrl="https://apps.apple.com/cn/app/id999")):
             self.assertFalse(approved(r, changed))
         self.assertFalse(approved(dict(r, title="内购限免"), app))

@@ -86,11 +86,28 @@ def issuer_terms(body):
     return result
 
 
+def meituan_terms(body):
+    # The activity page labels the actual claim steps and its stated coverage.
+    entry = re.search(r"参与入口\s*[:：]?\s*(.{4,350}?)\s+覆盖范围", body)
+    area = re.search(r"覆盖范围\s*[:：]?\s*(.{1,40}?)\s+(?:覆盖城市|热门亮点)", body)
+    rules = re.search(r"活动规则\s+(.{1,1100}?)\s+权益说明", body)
+    if not (entry and area and rules):
+        return {}
+    parts = [s.strip() for s in re.split(r"(?:^|\s)\d{1,2}\s+(?=\D)", rules[1]) if s.strip()]
+    conditions = "。".join(dict.fromkeys([entry[1].strip(), *parts]))
+    return {"region": area[1].strip(), "conditions": conditions}
+
+
 def issuer_detail(url):
     try:
         body = page_text(url)
         # Retain the activity's own section. Site-wide navigation can mention
         # unrelated cities and cards, and is never proof of eligibility.
+        if urlsplit(url).hostname == CASH_HOSTS["deals_meituan"][0]:
+            start, end = body.find("参与入口"), body.find("操作步骤")
+            if 0 <= start < end:
+                return url, body[start:end + 850]
+            return url, ""
         marks = list(re.finditer(r"(?:活动时间|领取时间|活动地区|适用地区|活动对象|适用人群)[：:]", body))
         if marks:
             return url, body[max(0, marks[0].start() - 100):marks[-1].end() + 1500]
@@ -119,7 +136,6 @@ def collect_evidence(rows):
         except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
             print(f"App Store CN lookup unavailable ({type(exc).__name__})")
     issuer_urls = sorted({r["url"] for r in rows if r.get("sub_source_type") in CASH_HOSTS
-                          and r["sub_source_type"] != "deals_meituan"
                           and urlsplit(r.get("url", "")).scheme == "https"
                           and urlsplit(r["url"]).netloc == CASH_HOSTS[r["sub_source_type"]][0]})
     with ThreadPoolExecutor(max_workers=6) as pool:
