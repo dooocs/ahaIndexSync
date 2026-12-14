@@ -1,86 +1,101 @@
-from datetime import date, datetime
+from datetime import datetime
 import unittest
 from unittest.mock import MagicMock, patch
 
 from pipeline.config_loader import PipelineConfig, RankGroupConfig, TagSlotConfig
-from stages.daily_deals import CN, FIRST_EDITION, preview_deals, save_deals, select_deals
+from stages.deal_evidence import azure_terms_match
+from stages.deal_review import AZURE_URL, CN, evaluate
 from stages.rank import run_rank
 
 
-AT = datetime(2026, 12, 14, 2, tzinfo=CN)
+AT = datetime(2026, 12, 14, 10, tzinfo=CN)
 
 
-def offer(name="1", **info):
-    return {
-        "sub_source_type": "deals_epic_free",
-        "title": f"游戏 {name}", "content": "限时免费",
-        "url": f"https://store.epicgames.com/zh-CN/p/{name}",
-        "deal": {"verified": False, "benefit": "限时免费", "expires_at": "2026-12-16T02:00:00Z", **info},
-    }
+def offer(source, title, url, body, **details):
+    return dict(sub_source_type="deals_" + source, title=title, url=url, content=body, deal=details)
 
 
-def candidates():
-    return [
-        offer(), offer("2"),
-        dict(offer(), sub_source_type="deals_apple_edu", title="iPad", url="https://www.apple.com.cn/cn-edu/",
-             deal={"conditions": "教育优惠价", "price_text": "RMB 2222 起"}),
-        dict(offer(), sub_source_type="deals_tencent_cloud", title="云服务器", content="试用",
-             url="https://cloud.tencent.com/act/pro/free", deal={"conditions": "个人认证", "benefit": "1个月"}),
-        dict(offer(), sub_source_type="deals_github_education", title="IDE", content="IDE\nOne year free",
-             url="https://education.github.com/pack#ide", deal={"conditions": "GitHub Student Developer Pack"}),
-    ]
+def epic(**details):
+    terms = dict(region="CN", kind="giveaway", benefit="限时免费", original_price_text="¥68",
+                 expires_at="2026-12-21T10:00:00+08:00")
+    terms.update(details)
+    return offer("epic_free", "游戏", "https://store.epicgames.com/zh-CN/p/game", "七天内领取，永久入库", **terms)
 
 
-class DailyDealsTests(unittest.TestCase):
-    def test_three_distinct_sources_no_raw_payload_and_stable_order(self):
-        picks = select_deals(candidates(), AT, [])
-        self.assertEqual(picks, select_deals(list(reversed(candidates())), AT, []))
-        self.assertEqual([p["title"] for p in picks], ["游戏 1", "云服务器", "IDE"])
-        self.assertEqual(picks[0]["ends"], "2026-12-16 10:00")
-        self.assertTrue(all(set(p) == {"title", "url", "source", "detail", "ends"} for p in picks))
-        self.assertEqual(select_deals([offer(), offer("3")], AT, []), picks[:1])
+def coupon(region="全国部分城市", **details):
+    return offer("meituan", "闪购满30减8", "https://source.meituan.com/offer/123", "满30减8元。领券后在活动页面下单。",
+                 region=region, ends_on="2026-12-15", **details)
 
-    def test_invalid_or_expired_offers_are_not_used_to_fill_quota(self):
-        rows = [
-            {}, dict(offer(), url="https://store.epicgames.com@other.example/game"),
-            dict(offer(), url="javascript:alert(1)"), dict(offer(), title="已抢光"),
-            dict(offer(), sub_source_type="deals_untrusted"), dict(offer(), deal={}),
-            offer(starts_on="2026-12-15"), offer(ends_on="2026-12-13"), offer(ends_on="bad"),
-            offer(expires_at="2026-12-13T18:00:00Z"), offer(starts_at="2026-12-14T03:00:00+08:00"),
-            offer(expires_at="2026-12-16T10:00:00"),
-        ]
-        self.assertEqual(select_deals(rows, AT, []), [])
-        self.assertEqual(len(select_deals(rows + [offer()], AT, [])), 1)
 
-    def test_preview_excludes_recent_picks_and_the_normal_edition(self):
-        sb = MagicMock()
-        query = sb.rpc.return_value.in_.return_value.order.return_value.order.return_value
-        query.range.return_value.execute.return_value.data = candidates()
-        recent = sb.table.return_value.select.return_value.gte.return_value.lt.return_value
-        recent.execute.return_value.data = [{"deal_picks": [{"title": "游戏 1"}, {"title": "游戏 2"}]}]
-        picks = preview_deals(sb, FIRST_EDITION, [{"original_url": candidates()[3]["url"]}])
-        self.assertEqual([p["title"] for p in picks], ["IDE", "iPad"])
-        sb.rpc.assert_called_once_with("sync_daily_deal_candidates", {"p_date": "2026-12-14"})
-        sb.table.return_value.update.assert_not_called()
+class DealReviewTests(unittest.TestCase):
+    def test_dec14_three_previously_published_offers(self):
+        azure = offer("azure_student", "Azure 学生优惠", AZURE_URL, "凭学校邮箱可申请 100 美元额度")
+        trial = offer("tencent_cloud", "轻量应用服务器 2核4G", "https://cloud.tencent.com/act/pro/free#trial-abc",
+                      "个人已认证，免费试用7天", kind="trial")
+        offers, audit = evaluate([azure, trial, coupon()], AT, {"azure": True})
+        self.assertEqual([a["status"] for a in audit], ["入选", "不入选", "待核实"])
+        self.assertEqual([o["category"] for o in offers], ["长期权益"])
+        self.assertIn("中国大陆", offers[0]["eligibility"])
+        self.assertIn("全日制", offers[0]["terms"])
+        self.assertEqual(evaluate([azure], AT, {})[0], [])
+        self.assertNotEqual(offers[0]["evidenceUrl"], offers[0]["url"])
 
-    def test_retry_preserves_saved_selection_and_skips_previous_editions(self):
-        sb = MagicMock()
-        self.assertEqual(save_deals(sb, date(2026, 12, 13), []), 0)
-        sb.table.assert_not_called()
-        table = sb.table.return_value
-        saved = table.select.return_value.eq.return_value.execute.return_value
-        saved.data = [{"deal_picks": None}]
-        result = table.update.return_value.eq.return_value.is_.return_value.select.return_value.execute.return_value
-        picks = select_deals([offer()], AT, [])
-        result.data = [{"deal_picks": picks}]
-        with patch("stages.daily_deals.preview_deals", return_value=picks) as preview:
-            self.assertEqual(save_deals(sb, FIRST_EDITION, []), 1)
-            saved.data = result.data
-            self.assertEqual(save_deals(sb, FIRST_EDITION, []), 1)
-            preview.assert_called_once()
-        table.update.assert_called_once_with({"deal_picks": picks})
-        table.update.return_value.eq.assert_called_once_with("snapshot_date", "2026-12-14")
-        table.update.return_value.eq.return_value.is_.assert_called_once_with("deal_picks", "null")
+    def test_azure_worldwide_number_alone_is_insufficient(self):
+        terms = "$100 12 months 18 or older full-time email address 140 countries two-year or four-year credit card is not required"
+        region = "China is included in the 140 countries."
+        self.assertTrue(azure_terms_match(terms, region))
+        self.assertFalse(azure_terms_match(terms, "140 countries worldwide"))
+        self.assertFalse(azure_terms_match(terms.replace("$100", "$10"), region))
+
+    def test_expiry_timezone_and_seven_day_claim_distinct_from_trial(self):
+        rows = [epic(), epic(expires_at=AT.isoformat()), epic(starts_at="2026-12-15T00:00:00+08:00"),
+                epic(expires_at="2026-12-20T09:00:00"), epic(original_price_text="-8"), epic(region="US")]
+        offers, audit = evaluate(rows, AT, {})
+        self.assertEqual(len(offers), 1)
+        self.assertEqual([v["status"] for v in audit], ["入选", "不入选", "不入选", "待核实", "待核实", "待核实"])
+
+    def test_account_cost_and_uncertain_benefits(self):
+        bodies = ["仅限美国居民", "US residents only", "US billing address required", "需要美国信用卡",
+                  "免费7天后收费", "自动续费", "抽奖", "已抢光"]
+        rows = [dict(epic(), content=text) for text in bodies]
+        self.assertEqual([a["status"] for a in evaluate(rows, AT, {})[1]], ["不入选"] * len(rows))
+
+    def test_local_coupon_amount_geography_threshold_and_duplicate(self):
+        r = coupon("上海市", conditions="每人一次，在参与商家下单时使用")
+        offers, audit = evaluate([r, r, dict(r, content="满30减8元或满100减50元"),
+                                  dict(r, title="最高满30减8元"), dict(r, url="https://source.meituan.com.evil.test/a")], AT, {})
+        self.assertEqual(len(offers), 1)
+        self.assertEqual((offers[0]["eligibility"], offers[0]["benefit"]), ("上海市", "满 30 元减 8 元"))
+        self.assertEqual([a["status"] for a in audit], ["入选", "重复", "待核实", "待核实", "待核实"])
+
+    def test_official_issuer_article_must_identify_audience_dates_and_discount(self):
+        url = "https://www.abchina.com/cn/abc.html"
+        r = offer("abchina", "冬季消费券", url, "冬季消费券")
+        terms = "活动时间：2026年12月10日至2026年12月20日。活动地区：浙江省。活动对象：农行浙江分行信用卡持卡人。满100元减10元。"
+        offers, _ = evaluate([r], AT, {"issuer": {url: terms}})
+        self.assertEqual(offers[0]["eligibility"], "浙江省")
+        self.assertIn("信用卡持卡人", offers[0]["terms"])
+        for incomplete in (terms.replace("浙江省。","部分城市。"), terms.replace("满100元减10元", "最高立减100元"), ""):
+            self.assertEqual(evaluate([r], AT, {"issuer": {url: incomplete}})[0], [])
+
+    def test_app_needs_both_a_real_old_price_and_live_zero_yuan_in_china(self):
+        url = "https://zw.applecompare.com/free/app/123456789"
+        r = offer("ios_cn", "测试 App", url, "应用限免", region="CN", original_price_text="¥18", benefit="限免")
+        app = dict(trackViewUrl="https://apps.apple.com/cn/app/example/id123456789", price=0, currency="CNY", trackName="示例")
+        def approved(row, data):
+            return evaluate([row], AT, {"apps": {"123456789": data}})[0]
+        self.assertEqual(len(approved(r, app)), 1)
+        for changed in (dict(app, price=3), dict(app, currency="USD"), dict(app, trackViewUrl="https://apps.apple.com/cn/app/id999")):
+            self.assertFalse(approved(r, changed))
+        self.assertFalse(approved(dict(r, title="内购限免"), app))
+        self.assertFalse(approved(dict(r, deal={**r["deal"], "original_price_text": "原价未知"}), app))
+
+    def test_every_candidate_gets_a_reason_and_no_fillers(self):
+        rows = [{}, dict(epic(), content=""), coupon()]
+        offers, decisions = evaluate(rows, AT, {})
+        self.assertFalse(offers)
+        self.assertTrue(all(d["status"] == "待核实" and d["reason"] for d in decisions))
+        self.assertEqual(len(decisions), len(rows))
 
     @patch("stages.rank.today_str", return_value="2026-12-14")
     @patch("stages.rank._fetch_enrichment_map", return_value={})

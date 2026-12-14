@@ -70,7 +70,7 @@ class DailyPublicationTests(unittest.TestCase):
         self.assertIn("::warning::pipeline_runs run-1 的 success", self.log.getvalue())
         self.assertEqual(self.runs.update.call_args.args[0]["status"], "success")
 
-    def test_optional_deals_failure_does_not_block_or_recount_the_edition(self):
+    def test_daily_archive_does_not_run_deals_or_recount_the_edition(self):
         self.date = "2026-12-14"
         self.saved.data = [{"snapshot_date": self.date, "item_count": 1}]
         # The first edition also closes the prior calendar week.
@@ -80,7 +80,7 @@ class DailyPublicationTests(unittest.TestCase):
         self.sb.rpc.side_effect = RuntimeError("unavailable")
         with patch.object(sys, "argv", ["main.py", "--date", self.date]):
             main.main()
-        self.assertIn("优惠精选异常", self.log.getvalue())
+        self.sb.rpc.assert_not_called()
         self.assertEqual(self.output.read_text(), "publish_ready=true\n")
         row = self.archive.upsert.call_args.args[0]
         self.assertEqual((row["item_count"], row["aha_score"]), (1, 50))
