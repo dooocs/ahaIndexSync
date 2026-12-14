@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from urllib.parse import urlsplit
 
-from stages.deal_evidence import AZURE_REGION, AZURE_TERMS, CASH_HOSTS, app_id, issuer_terms
+from stages.deal_evidence import AZURE_REGION, AZURE_TERMS, CASH_HOSTS, app_id, issuer_terms, meituan_terms
 
 CN = timezone(timedelta(hours=8))
 AZURE_URL = "https://www.microsoft.com/zh-cn/education/products/azure-for-education"
@@ -96,7 +96,7 @@ def review(row, now, evidence):
     if source in CASH_HOSTS and link.hostname == CASH_HOSTS[source][0]:
         detail = evidence.get("issuer", {}).get(url)
         if detail:
-            verified = issuer_terms(detail)
+            verified = meituan_terms(detail) if source == "deals_meituan" else issuer_terms(detail)
             info = {**info, **verified}
             text += " " + detail
     ends = window(info, now)
@@ -130,13 +130,18 @@ def review(row, now, evidence):
             hold("应用售价无法证明特定内购项目限免")
         aid = app_id(url)
         app = evidence.get("apps", {}).get(aid, {})
+        previous = str(info.get("original_price_text") or "").strip()
+        if not positive_price(previous) or not re.fullmatch(r"(?:CN¥|CNY|RMB|[￥¥])\s*[\d,.]+|[\d,.]+\s*(?:元|人民币|CNY|RMB)", previous, re.I):
+            hold("未核实同一应用在中国区的人民币历史付费价")
+        if re.search(r"订阅后(?:方可|才能)|必须订阅|subscription (?:is )?required", app.get("description") or "", re.I):
+            hold("下载免费，核心功能需要另行订阅")
         official = urlsplit(app.get("trackViewUrl", ""))
-        if (cn_scope(info.get("region")) != "中国大陆" or not positive_price(info.get("original_price_text"))
+        if (cn_scope(info.get("region")) != "中国大陆"
                 or not re.search(r"限免|限时免费", text) or app.get("price") != 0 or app.get("currency") != "CNY"
                 or official.netloc != "apps.apple.com" or official.scheme != "https" or not official.path.startswith("/cn/")
                 or not official.path.rstrip("/").endswith(f"/id{aid}")):
             hold("缺少历史付费价或国区 App Store 当前零元售价佐证")
-        return approve(app["trackName"], f"应用本体当前 0 元，采集记录原价 {info['original_price_text']}", "中国大陆 · 国区 App Store",
+        return approve(app["trackName"], f"国区应用本体当前 0 元，历史售价 {info['original_price_text']}", "中国大陆 · 国区 App Store",
                        "以领取时商店显示的价格为准，优惠仅覆盖应用本体。", "App Store 中国区",
                        f"https://apps.apple.com/cn/app/id{aid}", url, ends, "限免应用")
 
@@ -144,13 +149,18 @@ def review(row, now, evidence):
         scope = cn_scope(info.get("region"))
         if not scope:
             hold("活动未列明大陆可用地区或具体城市")
+        if source == "deals_meituan":
+            if not detail or not meituan_terms(detail):
+                hold("缺少该场活动的详情、领取入口与使用规则")
+            if re.search(r"(?:领取入口|资格|参与城市|覆盖范围).{0,15}(?:需|待).{0,12}(?:核实|确认)", detail, re.I):
+                hold("活动页提示领取入口或适用资格仍需另行核实")
         amounts = set(CASH.findall(text))
         if len(amounts) != 1 or not ends or re.search(r"最高|至多|低至|随机|最多可|最高可|(?:减|返)\s*\d+\s*[-至~]\s*\d+", text):
             hold("未确认单一确定的满减金额、门槛和截止时间")
         minimum, saving = amounts.pop()
         if not 0 < Decimal(saving) <= Decimal(minimum):
             hold("优惠门槛与减免金额矛盾")
-        if source != "deals_meituan" and not info.get("conditions"):
+        if not info.get("conditions"):
             hold("缺少发行方的领用资格和渠道说明")
         terms = str(info.get("conditions") or body).replace("\n", " ").strip()
         if len(terms) > 320:
