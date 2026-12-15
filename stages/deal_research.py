@@ -1,0 +1,266 @@
+"""Research one completed observation window without changing the daily briefing."""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from datetime import timedelta
+import json
+import re
+from urllib.parse import urlsplit
+
+from stages.deal_evidence import AZURE_REGION, AZURE_TERMS, CASH_HOSTS, app_id, issuer_terms
+from stages.deal_proposals import apple, family, jetbrains, live, psbc, standard
+from stages.deal_review import (CASH, CHANCE, OVERSEAS, TRIAL, UNAVAILABLE, Verdict, approve,
+                                cn_scope, evaluate, instant, review, window)
+from stages.deal_sources import (AZURE, DEV, ISSUERS, LEADS, PACK, fetch, pack_slug,
+                                 shop, source_link)
+
+MIN_SCORE = 65
+MAX_DEEP = 30
+
+
+def excerpt(text, anchors, limit=1400):
+    """Keep headings and conditions even on pages with long site navigation."""
+    hits = [m.start() for m in re.finditer(anchors, text, re.I)]
+    if not hits:
+        return text[:limit]
+    sections = []
+    for pos in hits:
+        if not sections or pos > sections[-1][1]:
+            sections.append((max(0, pos-70), pos+390))
+        if len(sections) == 3:
+            break
+    return " … ".join(text[a:b] for a, b in sections)[:limit]
+
+
+def plan(row, focus):
+    key, group = pack_slug(row), family(row)
+    if group:
+        return [shop(group, True)], [shop(group, False)]
+    if row["sub_source_type"] == "deals_azure_student":
+        return [AZURE_TERMS], [AZURE, AZURE_REGION]
+    if key:
+        targets = list(DEV.get(key, ()))
+        return (targets[:1] or [PACK]), targets[1:] + ([PACK] if targets else [])
+    return [source_link(row)], []
+
+
+def references(rows, selected, scores, getter):
+    """Survey the primary page first. For missing facts follow only approved links."""
+    plans = {i: plan(rows[i], scores.get(i, [0, "资格"])[1]) for i in selected}
+    first = getter([u for primary, _ in plans.values() for u in primary if u])
+    for i, (primary, follow) in plans.items():
+        focus = scores.get(i, [0, "资格"])[1]
+        for url in primary:
+            body, links = first.get(url, ("", ()))
+            if not links or rows[i]["sub_source_type"] not in LEADS:
+                continue
+            # Never pass a free-form URL back from the model. Only linked first
+            # parties, and at most two requests per candidate.
+            needles = {"价格": "price|pricing|buy|/app/", "资格": "rules|terms|edu|/cn/",
+                       "期限": "rules|terms|promotion", "领取": "apply|promotion|claim"}
+            pattern = needles.get(focus, "terms|offer|/cn/")
+            ordered = sorted(links, key=lambda s: not re.search(pattern, s, re.I))
+            follow.extend(ordered[:2])
+    more = getter([u for _, follow in plans.values() for u in follow if u and u not in first])
+    pages = {url: body for url, (body, _) in {**first, **more}.items() if body}
+    return {i: {u: pages[u] for u in a+b if u in pages} for i, (a, b) in plans.items()}
+
+
+def shortlist(rows, decisions, seeds, screens):
+    # Different URLs for different configurations of one Apple family do
+    # not consume separate research calls or fill the entire catalogue.
+    groups, picks = defaultdict(list), []
+    for i in screens.keys() | seeds.keys():
+        row = rows[i]
+        if decisions[i]["status"] in ("不入选", "重复"):
+            continue
+        group = family(row)
+        if group:
+            groups[group].append(i)
+            continue
+        if i in seeds or pack_slug(row) == "jetbrains" or (
+                row["sub_source_type"] == "deals_psbc" and "肯德基" in row["title"]):
+            picks.append(i)
+    for ids in groups.values():
+        ids.sort(key=lambda i: (-screens.get(i, [0])[0], i))
+        picks.append(ids[0])
+    def rank(i):
+        return (-screens.get(i, [0])[0], i)
+    picks = sorted(set(picks), key=rank)[:MAX_DEEP]
+    used = Counter(rows[i]["sub_source_type"] for i in picks)
+    for i in sorted(screens, key=rank):
+        if len(picks) >= MAX_DEEP:
+            break
+        source = rows[i]["sub_source_type"]
+        if i in picks or family(rows[i]) or screens[i][0] < 4 or used[source] >= 5:
+            continue
+        if not (source_link(rows[i]) or pack_slug(rows[i]) in DEV):
+            continue
+        picks.append(i)
+        used[source] += 1
+    return picks, groups
+
+
+def official_cash(row, sources, now):
+    """Resolve additional issuer pages, including a linked bank's actual terms."""
+    for url, page in sources.items():
+        host = urlsplit(url).netloc
+        bank = next((k for k, v in CASH_HOSTS.items() if v[0] == host), None)
+        if not bank or bank == "deals_meituan":
+            continue
+        if bank != row["sub_source_type"] and row["sub_source_type"] not in LEADS:
+            continue
+        # Do not promote unrelated links, site navigation or aggregated offers.
+        normalized = re.sub(r"(活动时间|领取时间|活动地区|适用地区|覆盖范围|领取条件|适用人群|活动对象|参与条件)\s+",
+                            r"\1：", page)
+        start = re.search(r"活动时间[：:]|领取时间[：:]|活动对象[：:]", normalized)
+        if not start:
+            continue
+        body = normalized[max(0, start.start()-100):start.start()+3500]
+        info = issuer_terms(body)
+        if not (cn_scope(info.get("region")) and info.get("conditions") and info.get("ends_on")):
+            continue
+        if bank != row["sub_source_type"]:
+            amounts = set(CASH.findall(row["content"]))
+            if len(amounts) != 1 or amounts != set(CASH.findall(body)):
+                continue
+        official = dict(row, sub_source_type=bank, url=url, content=body, deal=info)
+        try:
+            offer = review(official, now, {"issuer": {url: body}})
+        except Verdict:
+            continue
+        if bank != row["sub_source_type"]:
+            offer["title"] = CASH_HOSTS[bank][1] + " · " + offer["benefit"]
+        return standard(offer)
+
+
+def make_proposal(row, pages, group_titles, seed, now):
+    if seed:
+        if seed["source"] == "Microsoft Azure" and not (
+                "100 美元" in pages.get(AZURE, "") and "学校电子邮件" in pages[AZURE]):
+            return None
+        return standard(seed)
+    if family(row):
+        return apple(family(row), group_titles, pages)
+    if pack_slug(row) == "jetbrains":
+        return jetbrains(row, pages)
+    article = pages.get(source_link(row), "")
+    if article and not any(p.search(article) for p in (UNAVAILABLE, OVERSEAS, TRIAL)):
+        proposal = psbc(row, article, now)
+        if proposal:
+            return proposal
+    return official_cash(row, pages, now)
+
+
+def feedback(row, community):
+    # Other users' reports are red flags only. A community post cannot
+    # substitute for issuer terms. Do not send account details to the model.
+    words = re.findall(r"[a-zA-Z][a-zA-Z0-9]{4,}|[\u4e00-\u9fff]{4,10}", row["title"].lower())
+    return [s[:80] for s in community if any(w in s.lower() for w in words)
+            and s != row["title"] and re.search(r"失败|领不到|翻车|无法|涨价|过期|实测|成功", s)][:3]
+
+
+def summarize(row, pages, evidence):
+    sections = []
+    for url, text in pages.items():
+        if url == PACK:
+            pattern = re.escape(row["title"]) + r"\s+About"
+        elif "buy-" in url:
+            pattern = r"教育选购|选购 Mac|选购 iPad|高校学生"
+        elif url == AZURE_REGION:
+            pattern = "China is included"
+        elif url == AZURE_TERMS:
+            pattern = r"\$100|exhaust your"
+        else:
+            pattern = r"中国大陆|活动对象|活动时间|满\d|商业工作|学信网|资格|student|[0-9]+ months|free for"
+        sections.append(urlsplit(url).netloc + " " + excerpt(text, pattern, 1250))
+    if row["sub_source_type"] == "deals_ios_cn":
+        app = evidence["apps"].get(app_id(row["url"]), {})
+        sections.append(str({k: app.get(k) for k in ("trackName","price","currency")}))
+    if row["sub_source_type"] == "deals_epic_free":
+        sections.append(json.dumps(row["deal"], ensure_ascii=False)[:800])
+    return "\n".join(sections)[:4500]
+
+
+def run(rows, now, evidence, analyst, getter=fetch):
+    _, audit = evaluate(rows, now, evidence)
+    seeds, inputs, seen = {}, {}, set()
+    community = [r["title"] for r in rows if r["sub_source_type"] in
+                 ("deals_v2ex","deals_linuxdo","deals_zuankeba","deals_smzdm")]
+    for i, (row, log) in enumerate(zip(rows, audit)):
+        if log["status"] in ("不入选", "重复"):
+            continue
+        if log["status"] == "入选":
+            seeds[i] = review(row, now, evidence)
+            log.update(status="待核实", reason="基础核验通过，等待价值复核")
+        key = (row["sub_source_type"], row["url"])
+        if key in seen:
+            log.update(status="重复", reason="同一来源的相同活动")
+            continue
+        seen.add(key)
+        if not isinstance(row.get("deal"), dict) or not row.get("title") or not row.get("content"):
+            continue
+        try:
+            window(row["deal"], now)
+        except (TypeError, ValueError, KeyError, AttributeError, OverflowError, Verdict):
+            continue
+        inputs[i] = [row["title"][:98], row["content"][:155]]
+    screens = analyst.batch(inputs)
+    for i, v in screens.items():
+        audit[i].update(priority=v[0], focus=v[1])
+    selected, groups = shortlist(rows, audit, seeds, screens)
+    sources = references(rows, selected, screens, getter)
+    proposals, docs = {}, {}
+    for i in selected:
+        row, pages = rows[i], sources[i]
+        log = audit[i]
+        members = groups.get(family(row), [])
+        log["references"] = list(pages)
+        try:
+            candidate = make_proposal(row, pages, [rows[j]["title"] for j in members], seeds.get(i), now)
+        except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
+            log["reason"] = "官方条款格式异常"
+            continue
+        if candidate:
+            proposals[i] = candidate
+        doc = summarize(row, pages, evidence)
+        if doc:
+            docs[i] = {"title": row["title"], "lead": row["content"][:240],
+                       "focus": log.get("focus"), "evidence": doc, "feedback": feedback(row, community),
+                       "verified": candidate, "hours": candidate["_hours"] if candidate else 24}
+        elif not candidate:
+            log["reason"] = "无法读取可用的核验页面"
+    votes = analyst.batch(docs, deep=True)
+    published = {}
+    for i in selected:
+        log, vote, proposal = audit[i], votes.get(i), proposals.get(i)
+        if not vote:
+            if i in docs:
+                log["reason"] = "深度复核未返回有效依据"
+            continue
+        log.update(points=vote["points"], assessment=vote["reason"])
+        if not proposal:
+            log["reason"] = "缺少可独立核对的大陆资格、权益或领取条款"
+            continue
+        score = sum(vote["points"])
+        if not vote["recommend"] or score < MIN_SCORE or vote["points"][2] < 12:
+            log.update(status="不入选", reason="领取门槛、可用性或实际增益未通过价值复核")
+            continue
+        key = proposal["url"]
+        if key in published:
+            log.update(status="重复", reason="相同的官方领取入口")
+            continue
+        deadline = now + timedelta(hours=proposal.pop("_hours"))
+        proposal.update(reviewedAt=now.isoformat(), validUntil=deadline.isoformat())
+        proposal["research"]["score"] = score
+        if not live(proposal, now):
+            continue
+        log.update(status="入选", reason=proposal["benefit"])
+        published[key] = proposal
+        for j in groups.get(family(rows[i]), []):
+            if i != j and rows[j]["title"] + " 普通价" in proposal["benefit"]:
+                audit[j].update(status="合并", reason=proposal["title"])
+    stats = dict(candidates=len(rows), initial=len(inputs), screened=len(screens), selected=len(selected),
+                 investigated=len(docs), scored=len(votes), proven=len(proposals), approved=len(published),
+                 cacheHits=analyst.hits, calls=analyst.calls, failures=analyst.failures)
+    return list(published.values()), audit, stats
