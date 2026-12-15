@@ -121,3 +121,34 @@ def live(offer, now):
                 and (offer["endsAt"] is None or now < instant(offer["endsAt"])))
     except (AttributeError, TypeError, ValueError, KeyError, OverflowError):
         return False
+
+
+def admission(row, pages, now):
+    """Require the operator-attributed announcement AND matching local reporting."""
+    from stages.deal_sources import FOLLOW_UP
+    if "千岛湖" not in row["title"] or "门票" not in row["title"]:
+        return
+    notice, corroboration = FOLLOW_UP["千岛湖"]
+    data = [pages.get(k, "") for k in (notice, corroboration)]
+    if not all(word in data[0] for word in ("杭州发布", "淳安发布", "千旅集团")):
+        return
+    dates = []
+    for page in data:
+        match = re.search(r"(\d{4}年\d{1,2}月\d{1,2}日)起?至(\d{4}年\d{1,2}月\d{1,2}日)[，, ]{0,2}"
+                          r"千岛湖景区.{0,15}中心湖区、东南湖区.{0,5}大门票(?:实行)?全免.{0,22}7折", page)
+        if not match or re.search(r"(?:免票|活动|优惠)(?:提前)?(?:暂停|取消|终止|结束)", page):
+            return
+        dates.append(match.groups())
+    if dates[0] != dates[1]:
+        return
+    start, last = [datetime.strptime(v, "%Y年%m月%d日").replace(tzinfo=CN) for v in dates[0]]
+    end = last + timedelta(days=1)
+    if not start <= now < end:
+        return
+    offer = approve("杭州千岛湖景区免大门票", "中心湖区、东南湖区免大门票，参与活动的游船艇交通费打七折",
+                    "前往浙江淳安千岛湖景区这两个湖区的游客",
+                    f"游览日期需在{dates[0][0]}至{dates[0][1]}之间。具体班次和适用船型以景区当日安排为准。",
+                    "杭州发布 · 千旅集团", notice, corroboration, (end-timedelta(seconds=1)).isoformat(), "出行优惠")
+    return guided(offer, "适合本就打算上岛游玩的人，计算预算时仍要计入乘船费用。",
+                  ["在活动说明中选择湖区，查看对应线路与班次。", "通过景区售票渠道核对当天船票、项目和套餐费用后再决定是否购买。"],
+                  "免票仅覆盖大门票，游船和岛上收费项目另计。", "只想沿湖看风景，可以先比较湖畔步行路线和上岛行程的总成本。", 24)

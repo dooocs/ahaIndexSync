@@ -1,12 +1,11 @@
-name: Review deals for 耗羊毛
+name: Research public deals
 on:
   schedule:
     - cron: '27 0,11 * * *'
   push:
     branches: [main]
     paths:
-      - 'stages/deal_review.py'
-      - 'stages/deal_evidence.py'
+      - 'stages/deal_*.py'
       - 'pipeline/deal_catalog.py'
       - '.github/workflows/verify-daily-deals.yml'
   workflow_dispatch:
@@ -16,7 +15,7 @@ on:
         type: string
         required: false
       publish:
-        description: '发布本次结果到耗羊毛栏目'
+        description: '发布核验结果到公开福利栏目'
         type: boolean
         default: false
 
@@ -40,17 +39,36 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python -m unittest tests.test_daily_deals tests.test_daily_publication
+      - run: python -m unittest tests.test_daily_deals tests.test_daily_publication tests.test_deal_research
+      - uses: actions/cache@v4
+        with:
+          path: .research
+          key: deals-research-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: deals-research-v1-
       - name: Evaluate the latest completed collection
         env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           EDITION: ${{ inputs.edition }}
           SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
         run: |
-          args=(--output reviewed)
+          test -n "$DEEPSEEK_API_KEY"
+          args=(--output reviewed --cache .research/cache.json)
           if [[ -n "$EDITION" ]]; then args+=(--date "$EDITION"); fi
           python -m pipeline.deal_catalog "${args[@]}"
+      - name: Read the previously published public catalogue
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          gh api repos/dooocs/ahaIndex2/contents/src/data/deals.json?ref=main > snapshot.json
+          jq -er .content snapshot.json | base64 -d > previous.json
+          jq -e '.version == 1 and (.offers|type == "array")' previous.json >/dev/null
+      - name: Validate freshness, coverage, sources and public fields
+        if: github.event_name != 'workflow_dispatch' || inputs.edition == ''
+        run: python -m stages.deal_publication
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: deals-review
           path: reviewed/
@@ -63,20 +81,8 @@ jobs:
         run: |
           set -euo pipefail
           endpoint="repos/dooocs/ahaIndex2/contents/src/data/deals.json"
-          # Read the branch tree to distinguish a missing file from an API error.
-          sha=$(gh api repos/dooocs/ahaIndex2/git/trees/main?recursive=1 --jq '.tree[] | select(.path == "src/data/deals.json") | .sha')
-          if [[ -n "$sha" ]]; then
-            gh api "repos/dooocs/ahaIndex2/git/blobs/$sha" --jq .content | base64 -d > previous.json
-            if cmp -s reviewed/catalog.json previous.json; then exit 0; fi
-            python - <<'PY'
-          from datetime import datetime
-          import json
-          old = json.load(open("previous.json")).get("checkedAt")
-          new = json.load(open("reviewed/catalog.json"))["checkedAt"]
-          if old and datetime.fromisoformat(old) > datetime.fromisoformat(new):
-              raise SystemExit("Refuse to overwrite a more recent catalog")
-          PY
-          fi
+          sha=$(jq -er .sha snapshot.json)
+          if cmp -s reviewed/catalog.json previous.json; then exit 0; fi
           jq -n --arg sha "$sha" --rawfile catalog reviewed/catalog.json \
-            '{message:"更新耗羊毛已核验优惠",branch:"main",content:($catalog|@base64)} + (if $sha=="" then {} else {sha:$sha} end)' \
+            '{message:"更新已核验福利与领取攻略",branch:"main",sha:$sha,content:($catalog|@base64)}' \
             | gh api --method PUT "$endpoint" --input - --jq '.commit.html_url'

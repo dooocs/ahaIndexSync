@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from stages.deal_evidence import AZURE_REGION, AZURE_TERMS, CASH_HOSTS, app_id, issuer_terms
 from stages.deal_publication import origin
-from stages.deal_proposals import apple, family, jetbrains, live, psbc, standard
+from stages.deal_proposals import admission, apple, family, jetbrains, live, psbc, standard
 from stages.deal_review import (CASH, OVERSEAS, TRIAL, UNAVAILABLE, Verdict, approve,
                                 cn_scope, evaluate, instant, review, window)
 from stages.deal_sources import (AZURE, DEV, FOLLOW_UP, LEADS, PACK, fetch, pack_slug,
@@ -83,11 +83,11 @@ def shortlist(rows, decisions, seeds, screens):
         if pack_slug(row) == "microsoft" and any(rows[j]["sub_source_type"] == "deals_azure_student" for j in seeds):
             decisions[i].update(status="重复", reason="Azure 学生权益已使用微软直接来源复核")
             continue
-        if i in seeds or pack_slug(row) == "jetbrains" or (
+        if i in seeds or pack_slug(row) == "jetbrains" or any(k in row["title"] for k in FOLLOW_UP) or (
                 row["sub_source_type"] == "deals_psbc" and "肯德基" in row["title"]):
             picks.append(i)
     for ids in groups.values():
-        ids.sort(key=lambda i: (-screens.get(i, [0])[0], i))
+        ids.sort(key=lambda i: (rows[i]["title"] not in ("MacBook Air", "iPad Air"), -screens.get(i, [0])[0], i))
         picks.append(ids[0])
     def rank(i):
         return (-screens.get(i, [0])[0], i)
@@ -149,6 +149,9 @@ def make_proposal(row, pages, group_titles, seed, now):
         return apple(family(row), group_titles, pages)
     if pack_slug(row) == "jetbrains":
         return jetbrains(row, pages)
+    regional = admission(row, pages, now)
+    if regional:
+        return regional
     article = pages.get(source_link(row), "")
     if article and not any(p.search(article) for p in (UNAVAILABLE, OVERSEAS, TRIAL)):
         proposal = psbc(row, article, now)
@@ -168,6 +171,9 @@ def feedback(row, community):
 def summarize(row, pages, evidence):
     sections = []
     for url, text in pages.items():
+        if url in FOLLOW_UP["千岛湖"]:
+            sections.append(urlsplit(url).netloc + " " + excerpt(text, "2026年11月1日|杭州发布|淳安发布"))
+            continue
         if row["sub_source_type"] == "deals_psbc" and "肯德基" in row["title"] and "天天减" in text:
             conditions = re.search(r"活动对象.{0,450}?天天减.{0,12}活动1[：:].{10,600}?(?=活动2[：:])", text)
             supply = re.search(r".{0,38}月初一次性投放.{0,160}", text)
