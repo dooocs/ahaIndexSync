@@ -1,0 +1,27 @@
+name: Dispatch daily-prod once for 2026-12-15
+on:
+  push:
+    branches: ['codex/dispatch-daily-prod-20261215-4356753']
+    paths: ['.github/workflows/daily-prod-20261215-once.yml']
+permissions:
+  actions: write
+jobs:
+  dispatch:
+    if: github.repository == 'dooocs/ahaIndexSync' && github.actor == 'walihome' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Request the existing daily.yml workflow on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TZ: Asia/Shanghai
+        run: |
+          set -euo pipefail
+          [[ "$(date +%F)" == '2026-12-15' ]] || exit 1
+          curl --fail-with-body --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'X-GitHub-Api-Version: 2026-03-10' \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'Content-Type: application/json' \
+            --data '{"ref":"main","inputs":{"override_date":"2026-12-15","check_input":false}}' \
+            'https://api.github.com/repos/dooocs/ahaIndexSync/actions/workflows/daily.yml/dispatches'
