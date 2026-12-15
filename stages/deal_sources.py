@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -88,9 +89,10 @@ def read(url):
                 if result.status_code != 200 or "html" not in result.headers.get("Content-Type", "").lower():
                     break
                 content = bytearray()
+                stop = monotonic() + 15
                 for block in result.iter_content(32768):
                     content.extend(block)
-                    if len(content) > 3_000_000:
+                    if len(content) > 3_000_000 or monotonic() > stop:
                         return "", ()
                 charset = result.encoding or "utf-8"
                 if charset.lower() == "iso-8859-1":

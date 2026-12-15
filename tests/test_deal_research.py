@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from stages.deal_claims import verified_claim
 from stages.deal_analyst import Analyst, valid_vote
 from stages.deal_proposals import admission, apple, jetbrains, psbc, live
 from stages.deal_publication import combine, safe_item
@@ -80,6 +81,17 @@ class ResearchTests(unittest.TestCase):
         self.assertFalse(admission(row, pages, AT + timedelta(days=180)))
         self.assertFalse(admission(row, {**pages, b: body.replace("2027", "2026")}, AT))
 
+    def test_new_format_must_quote_one_current_issuer_verbatim(self):
+        claim = dict(region="浙江省", audience="本行借记卡持卡人", period="2026年12月1日至2026年12月31日",
+                     benefit="满100元减20元", action="在指定商家使用本行卡支付")
+        article = "适用地区 浙江省，本行借记卡持卡人，2026年12月1日至2026年12月31日，满100元减20元，在指定商家使用本行卡支付"
+        source = {BANK["url"]:article}
+        self.assertTrue(verified_claim(BANK, source, claim, AT))
+        self.assertFalse(verified_claim(BANK, source, dict(claim, benefit="满100元减50元"), AT))
+        self.assertFalse(verified_claim(BANK, {PACK:article}, claim, AT))
+        self.assertFalse(verified_claim(BANK, {BANK["url"]:article+"，仅受邀客户"}, claim, AT))
+        self.assertFalse(verified_claim(BANK, source, claim, AT+timedelta(days=32)))
+
     def test_new_issuer_discovered_from_aggregator(self):
         lead = dict(BANK, sub_source_type="deals_wool_payments", content="满100元减20元")
         rules = "活动时间 2026年12月1日至2026年12月31日。活动地区 浙江省。活动对象 指定持卡人。满100元减20元。"
@@ -113,13 +125,25 @@ class ResearchTests(unittest.TestCase):
                 return {k:(v[0]+" 更新",()) for k,v in fake_get(urls).items()}
             self.assertEqual(run([JB], AT, {}, Analyst(AT, cache, fake_call), changed)[2]["calls"], 1)
 
+    def test_retry_only_unverifiable_evidence(self):
+        calls = []
+        def respond(prompt):
+            calls.append(prompt)
+            rows = fake_call(prompt)
+            if len(calls) == 2:
+                rows[0]["evidence"] = "并未出现在官方网页"
+            return rows
+        self.assertTrue(run([JB], AT, {}, Analyst(AT, call=respond), fake_get)[0])
+        self.assertEqual(len(calls), 3)
+
     def test_do_not_publish_on_missing_votes_or_old_snapshot(self):
         offers, decisions, stats = run([JB], AT, {}, Analyst(AT, call=fake_call), fake_get)
         old = dict(collectedAt=AT.isoformat(), offers=offers)
         current = dict(collectedAt=(AT+timedelta(hours=1)).isoformat(), offers=[])
         self.assertEqual(combine(dict(current), old, [], stats, AT+timedelta(hours=1))["offers"], offers)
         with self.assertRaises(ValueError):
-            combine(dict(current), old, [dict(decisions[0], status="不入选")], stats, AT)
+            combine(dict(current), old, [dict(decisions[0], status="不入选")], dict(stats, proven=0), AT)
+        self.assertEqual(combine(dict(current), old, [dict(decisions[0], status="不入选")], stats, AT)["offers"], [])
         with self.assertRaises(ValueError):
             combine(old, current, decisions, stats, AT)
         with self.assertRaises(ValueError):

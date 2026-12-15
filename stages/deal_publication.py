@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 import hashlib
 from pathlib import Path
+from datetime import datetime
 from urllib.parse import urlsplit
 
 from stages.deal_proposals import live
-from stages.deal_review import instant
+from stages.deal_review import CN, instant
 from stages.deal_sources import HOSTS
 
 PUBLIC = {"title", "benefit", "eligibility", "terms", "source", "url", "evidenceUrl",
@@ -54,8 +55,9 @@ def combine(current, previous, decisions, stats, now):
     for old in previous.get("offers", []):
         if safe_item(old, now) and old["origin"] not in checked:
             offers.setdefault(old["url"], old)
-    if not offers:
-        raise ValueError("没有核实到可发布的权益，停止自动覆盖并等待检查")
+    if not offers and (stats["failures"] or stats["scored"] < stats["investigated"] or
+                       stats["screened"] < stats["initial"] or stats["proven"] == 0):
+        raise ValueError("核验异常且结果为空，停止自动覆盖并等待检查")
     current["offers"] = sorted(offers.values(), key=lambda o: (-o["research"]["score"], o["title"]))
     return current
 
@@ -66,8 +68,6 @@ def main():
     path = folder/"catalog.json"
     previous = Path("previous.json")
     current = json.loads(path.read_text())
-    from stages.deal_review import CN
-    from datetime import datetime
     catalog = combine(current, json.loads(previous.read_text()) if previous.is_file() else {},
                       report["decisions"], report["stats"], datetime.now(CN))
     path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n")

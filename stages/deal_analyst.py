@@ -28,9 +28,12 @@ DEEP = """按编号逐项复核。verified 是从官方页提取的具体待审�
 能否用于商业、领取步骤和失败反馈。第三方消息不能单独证明可领。不得将名义额度视为现金，把教育价起价差当同配置实省，
 或把有条件领取当保证到账。仅当证据足够、能实际受益、无硬伤时 recommend 为 true。缺证请提出具体缺口。
 points 依次为实际收益0-25、实用性0-25、国内可用性0-20、获取便利0-10、持续性0-10、稀缺性0-10。
-evidence 为证据中支持主要判断的连续原文短句，控制在8至45字。返回 JSON
+evidence 只能从输入的 evidence 字段原样复制一段连续的原文，保留全部标点，8至40字。
+禁止从标题、lead 或 verified 中复制，禁止翻译或拼接。返回 JSON
 {"rows":[{"id":编号,"points":[整数,整数,整数,整数,整数,整数],"recommend":布尔值,"evidence":"原文","reason":"判断及最大限制，60字以内"}]}。
-对每个编号仅返回一项，不能使用其他编号的证据。"""
+对每个编号仅返回一项，不能使用其他编号的证据。若 verified 为空但发行方有明确的单档满减活动，
+另在该项中输出 claim 对象，逐字抽取同一活动的原文片段，region 为明确活动地区名称，audience 为适用人群，
+period 为完整年月日起止日期，benefit 为满减原文，action 为完整的参与方式。禁止改写或拼接，缺项则省略 claim。"""
 
 
 def digest(value):
@@ -101,8 +104,11 @@ class Analyst:
                     return {}
                 self.calls += 1
             payload = [{"id": i, **documents[i]} if deep else [i, *documents[i]] for i in ids]
+            instruction = intro
+            if deep and len(ids) == 1:
+                instruction += "请逐字复查引文是否出现在网页证据中；请勿用省略号连接多个片段。"
             try:
-                rows = self.call(intro + "\n北京时间 " + self.now.strftime("%Y-%m-%d %H:%M") + "\n" + json.dumps(payload, ensure_ascii=False))
+                rows = self.call(instruction + "\n北京时间 " + self.now.strftime("%Y-%m-%d %H:%M") + "\n" + json.dumps(payload, ensure_ascii=False))
                 valid = {}
                 seen = set()
                 for r in rows:
@@ -131,6 +137,15 @@ class Analyst:
                     result[i] = value
                     ttl = (documents[i].get("hours", 24) if deep else 24)
                     self.cache[keys[i]] = {"expires": (self.now + timedelta(hours=ttl)).isoformat(), "v": value}
+            if deep:
+                # One bounded repair pass only for absent/malformed items.
+                # Never ask again to overturn a valid negative decision.
+                missing = [i for i in todo if i not in result][:5]
+                for part in pool.map(process, [[i] for i in missing]):
+                    for i, value in part.items():
+                        result[i] = value
+                        ttl = documents[i].get("hours", 24)
+                        self.cache[keys[i]] = {"expires": (self.now + timedelta(hours=ttl)).isoformat(), "v": value}
         return result
 
     @staticmethod

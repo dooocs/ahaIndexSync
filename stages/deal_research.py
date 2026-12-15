@@ -8,10 +8,11 @@ import re
 from urllib.parse import urlsplit
 
 from stages.deal_evidence import AZURE_REGION, AZURE_TERMS, CASH_HOSTS, app_id, issuer_terms
+from stages.deal_claims import verified_claim
 from stages.deal_publication import origin
 from stages.deal_proposals import admission, apple, family, jetbrains, live, psbc, standard
-from stages.deal_review import (CASH, OVERSEAS, TRIAL, UNAVAILABLE, Verdict, approve,
-                                cn_scope, evaluate, instant, review, window)
+from stages.deal_review import (CASH, OVERSEAS, TRIAL, UNAVAILABLE, Verdict,
+                                cn_scope, evaluate, review, window)
 from stages.deal_sources import (AZURE, DEV, FOLLOW_UP, LEADS, PACK, fetch, pack_slug,
                                  shop, source_link)
 
@@ -53,7 +54,7 @@ def references(rows, selected, scores, getter):
     for i, (primary, follow) in plans.items():
         focus = scores.get(i, [0, "资格"])[1]
         for url in primary:
-            body, links = first.get(url, ("", ()))
+            _, links = first.get(url, ("", ()))
             if not links or rows[i]["sub_source_type"] not in LEADS:
                 continue
             # Never pass a free-form URL back from the model. Only linked first
@@ -72,7 +73,7 @@ def shortlist(rows, decisions, seeds, screens):
     # Different URLs for different configurations of one Apple family do
     # not consume separate research calls or fill the entire catalogue.
     groups, picks = defaultdict(list), []
-    for i in screens.keys() | seeds.keys():
+    for i in sorted(screens.keys() | seeds.keys()):
         row = rows[i]
         if decisions[i]["status"] in ("不入选", "重复"):
             continue
@@ -171,6 +172,9 @@ def feedback(row, community):
 def summarize(row, pages, evidence):
     sections = []
     for url, text in pages.items():
+        if any(k in row["title"] for k in FOLLOW_UP) and url == source_link(row):
+            # Prioritize the dated notices over third-party coupon copy.
+            continue
         if url in FOLLOW_UP["千岛湖"]:
             sections.append(urlsplit(url).netloc + " " + excerpt(text, "2026年11月1日|杭州发布|淳安发布"))
             continue
@@ -261,7 +265,12 @@ def run(rows, now, evidence, analyst, getter=fetch):
             if i in docs:
                 log["reason"] = "深度复核未返回有效依据"
             continue
-        log.update(points=vote["points"], assessment=vote["reason"])
+        log.update(points=vote["points"], assessment=vote["reason"], recommended=vote["recommend"])
+        if not proposal and vote["recommend"]:
+            proposal = verified_claim(rows[i], sources[i], vote.get("claim"), now)
+            if proposal:
+                proposals[i] = proposal
+                log["verifiedTitle"] = proposal["title"]
         if not proposal:
             log["reason"] = "缺少可独立核对的大陆资格、权益或领取条款"
             continue
