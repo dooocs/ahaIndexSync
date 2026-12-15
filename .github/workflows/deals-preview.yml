@@ -18,14 +18,28 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python -m unittest tests.test_daily_deals tests.test_daily_publication
-      - name: Review current collection without publishing
+      - uses: actions/cache@v4
+        with:
+          path: .research
+          key: deals-preview-${{ github.run_id }}
+          restore-keys: deals-preview-
+      - name: Review current and previously shipped collections without publishing
         env:
           SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
           python -u -m pipeline.deal_catalog --output reviewed --cache .research/cache.json
+          python -m stages.deal_publication
+          python -u -m pipeline.deal_catalog --date 2026-12-14 --output replay --cache .research/cache.json
       - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deals-replay
+          path: replay/
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: deals-review
           path: reviewed/

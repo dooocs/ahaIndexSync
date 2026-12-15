@@ -44,7 +44,15 @@ LEADS = {"deals_mergeek": "mergeek.com", "deals_smzdm": "www.smzdm.com",
          "deals_wool_payments": "bank.vooqqqm.com", "deals_v2ex": "www.v2ex.com",
          "deals_gamerpower": "www.gamerpower.com", "deals_ios_cn": "zw.applecompare.com",
          "deals_appinn": "www.appinn.com"}
-HOSTS = (set(ISSUERS.values()) | set(LEADS.values()) | {"apps.apple.com", "education.github.com"}
+# Only corroborating material. Community reports and regional press can
+# flag a conflicting story, but can never independently authorize publication.
+FOLLOW_UP = {
+    "千岛湖": ("https://hznews.hangzhou.com.cn/chengshi/content/2026-10/27/content_9356490.htm",
+             "https://www.qdhnews.com.cn/news/content/2026-11/26/content_9947549.html"),
+    "兴文石海": ("https://www.gswbj.gov.cn/a/2026/12/08/30510.html",),
+    "连云港": ("https://www.jiangsu.gov.cn/art/2025/11/25/art_92714_11691764.html",),
+}
+HOSTS = ({urlsplit(url).netloc for targets in FOLLOW_UP.values() for url in targets} | set(ISSUERS.values()) | set(LEADS.values()) | {"apps.apple.com", "education.github.com", "www.microsoft.com"}
          | {urlsplit(url).netloc for urls in DEV.values() for url in urls})
 
 

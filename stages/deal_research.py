@@ -8,10 +8,11 @@ import re
 from urllib.parse import urlsplit
 
 from stages.deal_evidence import AZURE_REGION, AZURE_TERMS, CASH_HOSTS, app_id, issuer_terms
+from stages.deal_publication import origin
 from stages.deal_proposals import apple, family, jetbrains, live, psbc, standard
-from stages.deal_review import (CASH, CHANCE, OVERSEAS, TRIAL, UNAVAILABLE, Verdict, approve,
+from stages.deal_review import (CASH, OVERSEAS, TRIAL, UNAVAILABLE, Verdict, approve,
                                 cn_scope, evaluate, instant, review, window)
-from stages.deal_sources import (AZURE, DEV, ISSUERS, LEADS, PACK, fetch, pack_slug,
+from stages.deal_sources import (AZURE, DEV, FOLLOW_UP, LEADS, PACK, fetch, pack_slug,
                                  shop, source_link)
 
 MIN_SCORE = 65
@@ -32,7 +33,7 @@ def excerpt(text, anchors, limit=1400):
     return " … ".join(text[a:b] for a, b in sections)[:limit]
 
 
-def plan(row, focus):
+def plan(row):
     key, group = pack_slug(row), family(row)
     if group:
         return [shop(group, True)], [shop(group, False)]
@@ -41,12 +42,13 @@ def plan(row, focus):
     if key:
         targets = list(DEV.get(key, ()))
         return (targets[:1] or [PACK]), targets[1:] + ([PACK] if targets else [])
-    return [source_link(row)], []
+    related = [u for phrase, urls in FOLLOW_UP.items() if phrase in row["title"] for u in urls]
+    return [source_link(row)], related[:2]
 
 
 def references(rows, selected, scores, getter):
     """Survey the primary page first. For missing facts follow only approved links."""
-    plans = {i: plan(rows[i], scores.get(i, [0, "资格"])[1]) for i in selected}
+    plans = {i: plan(rows[i]) for i in selected}
     first = getter([u for primary, _ in plans.values() for u in primary if u])
     for i, (primary, follow) in plans.items():
         focus = scores.get(i, [0, "资格"])[1]
@@ -60,7 +62,7 @@ def references(rows, selected, scores, getter):
                        "期限": "rules|terms|promotion", "领取": "apply|promotion|claim"}
             pattern = needles.get(focus, "terms|offer|/cn/")
             ordered = sorted(links, key=lambda s: not re.search(pattern, s, re.I))
-            follow.extend(ordered[:2])
+            follow.extend(ordered[:max(0, 2-len(follow))])
     more = getter([u for _, follow in plans.values() for u in follow if u and u not in first])
     pages = {url: body for url, (body, _) in {**first, **more}.items() if body}
     return {i: {u: pages[u] for u in a+b if u in pages} for i, (a, b) in plans.items()}
@@ -78,6 +80,9 @@ def shortlist(rows, decisions, seeds, screens):
         if group:
             groups[group].append(i)
             continue
+        if pack_slug(row) == "microsoft" and any(rows[j]["sub_source_type"] == "deals_azure_student" for j in seeds):
+            decisions[i].update(status="重复", reason="Azure 学生权益已使用微软直接来源复核")
+            continue
         if i in seeds or pack_slug(row) == "jetbrains" or (
                 row["sub_source_type"] == "deals_psbc" and "肯德基" in row["title"]):
             picks.append(i)
@@ -92,7 +97,7 @@ def shortlist(rows, decisions, seeds, screens):
         if len(picks) >= MAX_DEEP:
             break
         source = rows[i]["sub_source_type"]
-        if i in picks or family(rows[i]) or screens[i][0] < 4 or used[source] >= 5:
+        if i in picks or decisions[i]["status"] == "重复" or family(rows[i]) or screens[i][0] < 4 or used[source] >= 5:
             continue
         if not (source_link(rows[i]) or pack_slug(rows[i]) in DEV):
             continue
@@ -163,16 +168,23 @@ def feedback(row, community):
 def summarize(row, pages, evidence):
     sections = []
     for url, text in pages.items():
+        if row["sub_source_type"] == "deals_psbc" and "肯德基" in row["title"] and "天天减" in text:
+            conditions = re.search(r"活动对象.{0,450}?天天减.{0,12}活动1[：:].{10,600}?(?=活动2[：:])", text)
+            supply = re.search(r".{0,38}月初一次性投放.{0,160}", text)
+            if conditions and supply:
+                sections.append(urlsplit(url).netloc + " " + conditions[0] + " " + supply[0])
+                continue
         if url == PACK:
             pattern = re.escape(row["title"]) + r"\s+About"
         elif "buy-" in url:
-            pattern = r"教育选购|选购 Mac|选购 iPad|高校学生"
+            sections.append(urlsplit(url).path + " " + text[:850])
+            continue
         elif url == AZURE_REGION:
             pattern = "China is included"
         elif url == AZURE_TERMS:
             pattern = r"\$100|exhaust your"
         else:
-            pattern = r"中国大陆|活动对象|活动时间|满\d|商业工作|学信网|资格|student|[0-9]+ months|free for"
+            pattern = r"中国大陆|千岛湖景区|兴文石海|免票|活动对象|活动时间|满\d|商业工作|学信网|资格|student|[0-9]+ months|free for"
         sections.append(urlsplit(url).netloc + " " + excerpt(text, pattern, 1250))
     if row["sub_source_type"] == "deals_ios_cn":
         app = evidence["apps"].get(app_id(row["url"]), {})
@@ -204,7 +216,8 @@ def run(rows, now, evidence, analyst, getter=fetch):
             window(row["deal"], now)
         except (TypeError, ValueError, KeyError, AttributeError, OverflowError, Verdict):
             continue
-        inputs[i] = [row["title"][:98], row["content"][:155]]
+        inputs[i] = [row["title"][:98], row["content"][:155],
+                     row["sub_source_type"], row["deal"].get("ends_on"), row["deal"].get("expires_at")]
     screens = analyst.batch(inputs)
     for i, v in screens.items():
         audit[i].update(priority=v[0], focus=v[1])
@@ -223,9 +236,13 @@ def run(rows, now, evidence, analyst, getter=fetch):
             continue
         if candidate:
             proposals[i] = candidate
+            log["verifiedTitle"] = candidate["title"]
         doc = summarize(row, pages, evidence)
         if doc:
-            docs[i] = {"title": row["title"], "lead": row["content"][:240],
+            # The review unit may be one tier of a campaign or a whole family.
+            # Mixing the raw lead with this scope causes cross-tier errors.
+            docs[i] = {"title": candidate["title"] if candidate else row["title"],
+                       "lead": candidate["benefit"] if candidate else row["content"][:240],
                        "focus": log.get("focus"), "evidence": doc, "feedback": feedback(row, community),
                        "verified": candidate, "hours": candidate["_hours"] if candidate else 24}
         elif not candidate:
@@ -253,6 +270,7 @@ def run(rows, now, evidence, analyst, getter=fetch):
         deadline = now + timedelta(hours=proposal.pop("_hours"))
         proposal.update(reviewedAt=now.isoformat(), validUntil=deadline.isoformat())
         proposal["research"]["score"] = score
+        proposal["origin"] = origin(rows[i]["sub_source_type"], rows[i]["url"])
         if not live(proposal, now):
             continue
         log.update(status="入选", reason=proposal["benefit"])

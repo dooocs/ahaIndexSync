@@ -63,7 +63,7 @@ def main():
     analyst.save()
     print("研究统计", json.dumps(stats, ensure_ascii=False))
     offers.sort(key=lambda o: (-o["research"]["score"], o["title"]))
-    catalog = {"version": 1, "checkedAt": checked.isoformat(), "offers": offers}
+    catalog = {"version": 1, "checkedAt": now.isoformat(), "collectedAt": checked.isoformat(), "offers": offers}
     args.output.mkdir(parents=True, exist_ok=True)
     for name, data in (("catalog", catalog), ("decisions", {"batch": batch["id"], "stats": stats, "decisions": decisions})):
         (args.output / (name + ".json")).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

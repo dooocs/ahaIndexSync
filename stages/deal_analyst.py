@@ -19,7 +19,12 @@ SYSTEM = """你为中国大陆独立开发者和普通用户核实福利。仅�
 SCREEN = """初筛每条线索。每行是编号、标题、摘要。给出0至10的研究优先级，优先有明确新增价值、
 开发者工具、长期权益、可核实的国内优惠。付费门槛高、抽奖、原本免费、海外限定、试用或过期从低。
 标出最需补查的一项，取值 资格/价格/期限/领取/替代/低值。返回 {"rows":[[编号,整数优先级,"补查项"]]}，逐条返回。"""
-DEEP = """按编号逐项复核。核对发行方证据、内地资格、实际权益、有效期、额外支出、续费、是否值得替代普通免费版、
+DEEP = """按编号逐项复核。verified 是从官方页提取的具体待审权益。若有该项，只评这个权益，核对原文，绝不混入同页其他活动的限制。
+同系列多款设备只比较两家官方商店的各自起售价，不把代表商品当成整个系列。使用输入的北京时间判断过期。
+评估对象为已符合身份条件且本有此需求的人。例如教育权益看在读学生，不以普通人没有资格为由扣除国内可用性。
+定量锚点：对于计划消费的目标人群，公开可重复验证的实际价差达到百元属于有意义的收益，起价比较需保守；
+权益每人可长期申请优于短期限量。国内官方渠道明确、无境外账号要求的可用性为18至20；身份限制计入便利度。
+核对发行方证据、内地资格、实际权益、有效期、额外支出、续费、是否值得替代普通免费版、
 能否用于商业、领取步骤和失败反馈。第三方消息不能单独证明可领。不得将名义额度视为现金，把教育价起价差当同配置实省，
 或把有条件领取当保证到账。仅当证据足够、能实际受益、无硬伤时 recommend 为 true。缺证请提出具体缺口。
 points 依次为实际收益0-25、实用性0-25、国内可用性0-20、获取便利0-10、持续性0-10、稀缺性0-10。
@@ -97,7 +102,7 @@ class Analyst:
                 self.calls += 1
             payload = [{"id": i, **documents[i]} if deep else [i, *documents[i]] for i in ids]
             try:
-                rows = self.call(intro + "\n" + json.dumps(payload, ensure_ascii=False))
+                rows = self.call(intro + "\n北京时间 " + self.now.strftime("%Y-%m-%d %H:%M") + "\n" + json.dumps(payload, ensure_ascii=False))
                 valid = {}
                 seen = set()
                 for r in rows:
@@ -109,7 +114,7 @@ class Analyst:
                         continue
                     seen.add(idx)
                     item = r if deep else r[1:]
-                    if valid_vote(item, documents[idx]) if deep else self.screen_ok(item):
+                    if (valid_vote(item, documents[idx]) if deep else self.screen_ok(item)):
                         valid[idx] = item
                 return valid
             except Exception as exc:
