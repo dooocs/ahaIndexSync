@@ -1,0 +1,28 @@
+name: Verify deal evidence on a development branch
+on:
+  push:
+    branches: [codex/deals-evidence-dec16]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Check public terms and compare mainland education prices
+        run: |
+          python - <<'PY'
+          from stages.deal_sources import *
+          urls = [EDU,JB_APPLY,JB_TERMS,JB_PRODUCT,AZURE,AZURE_TERMS,AZURE_REGION,PACK] + [shop(k,e) for k in ('mac','ipad') for e in (True,False)]
+          for url,(text,_) in fetch(urls).items():
+              print(url, len(text),apple_prices(text), [s for s in ('学信网','中国大陆','商业工作','IntelliJ IDEA Ultimate','高校学生','教职员工','教育优惠价','学校电子邮件','100 美元','年续订','China is included','免费','信用卡','教育许可证','学籍验证报告','不需要','毕业后') if s in text])
+              if url in (JB_APPLY,JB_TERMS,JB_PRODUCT) or 'buy-' in url: print(text[:300])
+          PY
