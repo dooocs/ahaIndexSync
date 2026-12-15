@@ -9,7 +9,9 @@ from pathlib import Path
 
 from pipeline.runner import get_supabase
 from stages.deal_evidence import collect_evidence
-from stages.deal_review import CN, evaluate, instant
+from stages.deal_review import CN, instant
+from stages.deal_analyst import Analyst
+from stages.deal_research import run
 
 
 def load_collection(sb, day):
@@ -50,15 +52,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--date", type=date.fromisoformat)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cache", type=Path)
     args = parser.parse_args()
     now = datetime.now(CN)
     day = args.date or now.date()
     batch, rows = load_collection(get_supabase(), day)
     checked = instant(batch["finished_at"])
-    offers, decisions = evaluate(rows, now, collect_evidence(rows))
-    catalog = {"version": 1, "checkedAt": checked.isoformat(), "offers": offers}
+    analyst = Analyst(now, args.cache)
+    offers, decisions, stats = run(rows, now, collect_evidence(rows), analyst)
+    analyst.save()
+    print("研究统计", json.dumps(stats, ensure_ascii=False))
+    offers.sort(key=lambda o: (-o["research"]["score"], o["title"]))
+    catalog = {"version": 1, "checkedAt": now.isoformat(), "collectedAt": checked.isoformat(), "offers": offers}
     args.output.mkdir(parents=True, exist_ok=True)
-    for name, data in (("catalog", catalog), ("decisions", {"batch": batch["id"], "decisions": decisions})):
+    for name, data in (("catalog", catalog), ("decisions", {"batch": batch["id"], "stats": stats, "decisions": decisions})):
         (args.output / (name + ".json")).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     counts = Counter(r["status"] for r in decisions)
     print(f"采集日期 {batch['snapshot_date']}，逐条核验 {len(rows)}，公开权益 {len(offers)}，各判断数量 {dict(counts)}")
