@@ -1,0 +1,64 @@
+from datetime import datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from stages.free_discovery import INDEX, OCR, WATCH, SOURCES, metered_apis, research, scan
+from stages.free_resources import CN, PolicyLinks, collect, compact, verify_manifest, follow
+
+
+def table(amount="200次/月", name="企业资质识别", rule="以单个API为统计维度，当月生效，过期作废。"):
+    return ("<table><tr><th>商品名称</th><th>API功能</th><th>免费额度</th><th>具体说明</th></tr>"
+            "<tr><td>"+name+"</td><td>营业执照</td><td>"+amount+"</td><td>"+rule+"</td></tr></table>")
+
+
+class FreeDiscoveryTests(unittest.TestCase):
+    def test_family_schema_and_scope(self):
+        plans = metered_apis(table()+table()+table(name="物流识别"))
+        self.assertEqual([p.amount for p in plans], ["200","200"])
+        self.assertNotEqual(plans[0].id,plans[1].id)
+        for raw in (table("试用"),table("500次"),table("0次/月"),table(rule="仅限企业"),
+                    table(name="通用文字识别"),table().replace("商品名称","套餐"),"<script>"+table()+"</script>"):
+            self.assertEqual(metered_apis(raw),[])
+
+    def test_new_product_needs_all_proofs(self):
+        plan, = metered_apis(table())
+        sources = {d.url: compact(" ".join(d.anchors)) for d in [plan.identity,plan.access,plan.terms]}
+        def run():
+            return collect(datetime.now(CN),sources.get,[plan])[0]
+        self.assertEqual(len(run()["offers"]),1)
+        verify_manifest(run(),{"ali":["help.aliyun.com"]})
+        with self.assertRaises(ValueError):
+            verify_manifest(run(),{"x":["unrelated.net"]})
+        sources[plan.identity.url]="未证实"
+        self.assertFalse(run()["offers"])
+
+    def test_public_directory_is_not_a_fetch_permission(self):
+        now=datetime.now(CN)
+        line="## APIs, Data and ML\n- [Example](https://example.org) 1,000 calls per day"
+        visited=set()
+        def getter(url):
+            visited.add(url)
+            return (line if url==INDEX else "free plan " * 20, None)
+        with TemporaryDirectory() as tmp:
+            ledger=Path(tmp)/"seen"
+            state=Path(tmp)/"research"
+            for i,change in enumerate(("new","same","changed")):
+                if i==2:
+                    line=line.replace("1,000","500")
+                result=scan(now,getter,ledger)
+                self.assertEqual(result["change"], {change:1})
+                self.assertIn("recurring",result["candidates"][0]["hints"])
+                research(now,result,state,lambda url: [])
+                self.assertEqual(result["stats"]["deep"],len(WATCH) if i==0 else 0)
+            research(now+timedelta(days=1),result,state,lambda url: [])
+            self.assertEqual(result["stats"]["deep"],len(WATCH))
+        self.assertEqual(visited,set(SOURCES))
+        self.assertFalse(follow("https://example.org"))
+
+    def test_policy_pages_same_site_only(self):
+        parser=PolicyLinks("https://dev.qweather.com/docs/")
+        for url in ("/pricing/","https://example.org/pricing","/checkout/terms","/billing?key=x",
+                    "https://help.aliyun.com/terms","/terms#auth","/pricing/"):
+            parser.feed('<a href="'+url+'">policy</a>')
+        self.assertEqual(parser.links,["https://dev.qweather.com/pricing/"])

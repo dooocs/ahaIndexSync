@@ -1,0 +1,167 @@
+{
+  "ms": [
+    "api",
+    "魔搭 ModelScope",
+    "https://modelscope.cn/posts/1409"
+  ],
+  "cf": [
+    "api",
+    "Workers AI",
+    "https://developers.cloudflare.com/workers-ai/platform/pricing/"
+  ],
+  "or": [
+    "api",
+    "OpenRouter",
+    "https://openrouter.ai/collections/free-models"
+  ],
+  "voice": [
+    "api",
+    "Groq Whisper",
+    "https://console.groq.com/docs/rate-limits"
+  ],
+  "tav": [
+    "api",
+    "Tavily",
+    "https://www.tavily.com/pricing"
+  ],
+  "serper": [
+    "api",
+    "Serper",
+    "https://serper.dev/"
+  ],
+  "bd": [
+    "api",
+    "百度翻译",
+    "https://fanyi-api.baidu.com/access/0"
+  ],
+  "re": [
+    "api",
+    "Resend",
+    "https://resend.com/pricing"
+  ],
+  "br": [
+    "api",
+    "Brevo",
+    "https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan"
+  ],
+  "photos": [
+    "api",
+    "Pexels",
+    "https://help.pexels.com/hc/en-us/articles/900005852323-How-do-I-get-unlimited-requests"
+  ],
+  "pics": [
+    "api",
+    "Unsplash",
+    "https://unsplash.com/documentation"
+  ],
+  "gh": [
+    "api",
+    "GitHub REST",
+    "https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api"
+  ],
+  "map": [
+    "api",
+    "百度地图",
+    "https://lbsyun.baidu.com/cashier/quota"
+  ],
+  "lite": [
+    "api",
+    "IPinfo Lite",
+    "https://ipinfo.io/developers/lite-api"
+  ],
+  "om": [
+    "api",
+    "Open-Meteo",
+    "https://open-meteo.com/"
+  ],
+  "aq": [
+    "api",
+    "OpenAQ",
+    "https://docs.openaq.org/using-the-api/rate-limits"
+  ],
+  "nasa": [
+    "api",
+    "NASA Open APIs",
+    "https://api.nasa.gov/"
+  ],
+  "library": [
+    "api",
+    "Open Library",
+    "https://openlibrary.org/developers/api"
+  ],
+  "oci": [
+    "host",
+    "Oracle Cloud",
+    "https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm"
+  ],
+  "render": [
+    "host",
+    "Render",
+    "https://render.com/docs/free"
+  ],
+  "worker": [
+    "host",
+    "Cloudflare Workers",
+    "https://developers.cloudflare.com/workers/platform/limits/"
+  ],
+  "supa": [
+    "saas",
+    "Supabase",
+    "https://supabase.com/pricing"
+  ],
+  "linear": [
+    "saas",
+    "Linear",
+    "https://linear.app/pricing"
+  ],
+  "upt": [
+    "saas",
+    "UptimeRobot",
+    "https://help.uptimerobot.com/en/articles/11604710-who-should-use-uptimerobot-s-free-plan"
+  ],
+  "jbdeal": [
+    "deal",
+    "JetBrains",
+    "https://www.jetbrains.com/zh-cn/lp/cpp-leaflet/startups/"
+  ],
+  "he": [
+    "deal",
+    "和风天气",
+    "https://dev.qweather.com/docs/finance/savings-plans/"
+  ],
+  "feishu": [
+    "saas",
+    "飞书",
+    "https://www.feishu.cn/service"
+  ],
+  "gitee": [
+    "saas",
+    "Gitee",
+    "https://gitee.com/enterprises/price"
+  ],
+  "bigmodel": [
+    "api",
+    "智谱开放平台",
+    "https://docs.bigmodel.cn/cn/guide/platform/equity-explain"
+  ],
+  "siliconflow": [
+    "api",
+    "硅基流动",
+    "https://www.siliconflow.cn/pricing"
+  ],
+  "amap": [
+    "api",
+    "高德地图",
+    "https://lbs.amap.com/faq/advisory/authorization/43168"
+  ],
+  "tc-tmt": [
+    "api",
+    "腾讯云机器翻译",
+    "https://cloud.tencent.com/document/product/551/104415"
+  ],
+  "ali-agent": [
+    "saas",
+    "阿里云 OpenAgent",
+    "https://help.aliyun.com/zh/document_detail/3047415.html"
+  ]
+}

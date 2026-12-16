@@ -131,7 +131,7 @@ class Analyst:
                 print("研究调用未完成", type(exc).__name__)
                 return {}
 
-        size = 3 if deep else 24
+        size = 5 if deep else 24
         with ThreadPoolExecutor(max_workers=4) as pool:
             for part in pool.map(process, [todo[i:i+size] for i in range(0, len(todo), size)]):
                 for i, value in part.items():

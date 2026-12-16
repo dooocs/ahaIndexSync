@@ -52,6 +52,7 @@ def combine(current, previous, decisions, stats, now):
     # Only bridge absence or a fetch failure, never an explicit rejection,
     # changed conditions or withdrawn offer. In particular keep old timestamps.
     checked = {origin(d["source"], d["url"]) for d in decisions if d["source"] and d["url"]
+               and d.get("queue") not in ("cooldown", "waiting", "screenFailed")
                and d["reason"] not in ("无法读取可用的核验页面", "深度复核未返回有效依据")}
     for old in previous.get("offers", []):
         if safe_item(old, now) and old["origin"] not in checked:
