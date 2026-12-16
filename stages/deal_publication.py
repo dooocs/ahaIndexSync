@@ -6,6 +6,7 @@ from pathlib import Path
 from datetime import datetime
 from urllib.parse import urlsplit
 
+from stages.deal_devices import device_offer
 from stages.deal_proposals import live
 from stages.deal_review import CN, instant
 from stages.deal_sources import HOSTS
@@ -21,7 +22,7 @@ def origin(source, url):
 
 def safe_item(o, now):
     try:
-        if not live(o, now) or set(o) != PUBLIC or set(o["research"]) != GUIDE:
+        if not live(o, now) or device_offer(o) or set(o) != PUBLIC or set(o["research"]) != GUIDE:
             return False
         desc = o["research"]
         if not (type(desc["score"]) is int and 65 <= desc["score"] <= 100 and
