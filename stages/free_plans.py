@@ -100,3 +100,42 @@ PLANS = (
          Evidence(TC+"document/product/248/87074", ("前端性能监控", "单个主账号每天共享50万条的免费上报数据量", "国内业务请选择广州")),
          Evidence(TC+"document/product/1464/59461", ("前端性能监控", "广州", "rum.ap-guangzhou.tencentcloudapi.com")), tc),
 )
+
+HW = "https://support.huaweicloud.com/"
+hw = Evidence(HW+"account_faq/faq_rna_0012.html", ("个人认证", "中国大陆居民身份证", "个人支付宝认证"))
+QW = "https://dev.qweather.com/docs/"
+BD = "https://fanyi-api.baidu.com/"
+DM = ALI+"document-mind/"
+PLANS += (
+    Plan("qw-weather", "api", "和风天气", "天气预报", "5 万", "次 / 月", "按月",
+         "天气与基础服务共享", "个人开发者账号", "按量计费", "pay", "支持中国大陆用户",
+         ("注册和风天气开发者账号并选择个人开发者。", "创建项目，按官方指南设置凭据和 API Host，选择天气和基础服务。"),
+         "同价格组的请求合计。台风、海洋和太阳辐照等其他组另行定价。注意数据来源标注和超额费用。",
+         Evidence(QW+"finance/pricing/", ("天气和基础服务", "50000次请求", "0元", "价格分组", "0.0007")),
+         Evidence(QW+"start/", ("中国大陆地区的用户", "价格已经包含增值税")),
+         Evidence(QW+"account/developers/", ("独立的个人", "可以选择个人开发者"))),
+    Plan("hw-fg", "host", "华为云函数工作流", "函数计算", "100 万", "次 / 月", "按月",
+         "另限 40 万 GB·秒", "华为云个人实名", "可能扣费", "pay", "华北北京四接入点",
+         ("在华为云中国站完成个人认证。", "在北京四区域创建按需函数，设置执行时间、并发上限及费用提醒。"),
+         "函数托管不提供独立虚拟机。主子账号共享额度，预留实例空闲时间、流量及依赖服务可能另收费。",
+         Evidence(HW+"price-functiongraph/functiongraph_00_0012.html", ("每月100万次的免费请求", "400，000GB-秒", "免费额度是子主账户共同使用")),
+         Evidence(HW+"devg-functiongraph/functiongraph_02_0800.html", ("FunctionGraph", "functiongraph.cn-north-4.myhuaweicloud.com")), hw),
+    Plan("ali-sls", "saas", "阿里云日志服务", "日志分析", "500", "MB / 月", "按月",
+         "仅部分计费项", "实名 · 按使用功能计费", "可能扣费", "pay", "华东 1 杭州",
+         ("在阿里云中国站开通日志服务，选择杭州地域。", "选择按使用功能计费，分别核对日志存储、日志索引和读写流量。"),
+         "日志存储、日志索引流量和读写流量各有 500 MB 月额度。其他项目和超额部分可能付费，不适用于按写入数据量计费。",
+         Evidence(ALI+"sls/pay-as-you-go", ("按使用功能计费", "日志存储：500MB/月", "日志索引：500MB/月", "读写流量：500MB/月", "月底清零")),
+         Evidence(ALI+"sls/developer-reference/api-sls-2020-12-30-endpoint", ("杭州", "cn-hangzhou.log.aliyuncs.com")), ali),
+    Plan("tc-ci", "api", "腾讯云数据万象", "图片处理", "10", "TB / 月", "按月",
+         "公有云基础图片处理", "实名 · 开通 COS", "可能扣费", "pay", "广州公有云地域",
+         ("个人实名登录腾讯云，在广州创建 COS 存储桶。", "开通数据万象，确认选择的是基础图片处理。"),
+         "仅抵扣基础图片处理费用，存储、外网流量、请求次数和其他处理功能单独计费。",
+         Evidence(TC+"document/product/460/36381", ("面向所有用户", "公有云地域", "基础图片处理10TB1个月每月发放", "超出的部分需要另外付费")),
+         Evidence(TC+"document/product/460/31066", ("数据万象", "广州", "ap-guangzhou")), tc),
+    Plan("ali-doc", "api", "阿里云文档理解", "文档解析", "3,000", "页 / 月", "按月",
+         "仅图文文档大模型版", "实名开通文档理解", "按量计费", "pay", "华东 1 杭州",
+         ("在阿里云中国站开通文档理解。", "选用杭州地域的文档解析大模型版，先测试少量图文页。"),
+         "月额度只指图文文档。音视频为一次性额度，其他解析和格式转换产品单独计费。",
+         Evidence(DM+"product-overview/free-quota", ("文档解析（大模型版）图文文档：3000页（每月）", "超出的部分按照后付费", "文档理解")),
+         Evidence(DM+"developer-reference/document-mind-endpoints", ("杭州", "docmind-api.cn-hangzhou.aliyuncs.com")), ali),
+)
