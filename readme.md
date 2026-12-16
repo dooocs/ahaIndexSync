@@ -43,4 +43,4 @@ python main.py --check-input --date YYYY-MM-DD
 python main.py --mode test --suffix _test --date YYYY-MM-DD
 ```
 
-定时任务最多等待采集 100 分钟，手动任务立即核对。部分渠道失败时记录渠道并加工可用素材。整批失败、缺少应采渠道或订阅为空时，处理在排序前终止。
+[Cloudflare 定时调度](cloudflare/scheduler/)的生产日报任务最多等待采集 100 分钟，手动任务立即核对。部分渠道失败时记录渠道并加工可用素材。整批失败、缺少应采渠道或订阅为空时，处理在排序前终止。

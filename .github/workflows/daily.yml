@@ -1,10 +1,12 @@
 name: Run PROD
 
 on:
-  schedule:
-    - cron: '0 18 * * *'  # 02:00 Asia/Shanghai
   workflow_dispatch:
     inputs:
+      scheduled:
+        description: 'Cloudflare 定时运行，等待 Octopus 采集完成'
+        type: boolean
+        default: false
       check_input:
         description: '只读核对订阅输入'
         required: false
@@ -25,6 +27,7 @@ jobs:
     with:
       table_suffix: ""
       run_mode: "daily"
+      scheduled: ${{ inputs.scheduled && !inputs.check_input && inputs.override_date == '' }}
       override_date: ${{ inputs.override_date }}
       check_input: ${{ inputs.check_input || false }}
     secrets: inherit

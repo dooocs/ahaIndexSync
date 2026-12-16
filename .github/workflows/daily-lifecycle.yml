@@ -1,8 +1,11 @@
 name: 日报文章下线预演
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '35 10 * * *'
+    inputs:
+      scheduled:
+        description: 'Cloudflare 定时运行，遵守 DAILY_LIFECYCLE 开关'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -10,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   review:
-    if: github.ref_name == github.event.repository.default_branch && (github.event_name == 'workflow_dispatch' || vars.DAILY_LIFECYCLE == 'preview')
+    if: github.ref_name == github.event.repository.default_branch && (!inputs.scheduled || vars.DAILY_LIFECYCLE == 'preview')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
