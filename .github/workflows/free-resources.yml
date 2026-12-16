@@ -1,0 +1,62 @@
+name: Verify mainland free resources
+on:
+  schedule:
+    - cron: '16 1,10 * * *'
+  push:
+    branches: [main]
+    paths: &resources
+      - 'stages/free_*.py'
+      - 'tests/test_free_resources.py'
+      - '.github/workflows/free-resources.yml'
+  pull_request:
+    paths: *resources
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: free-resources-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p 'test_free_resources.py'
+      - name: Read previous catalogue on main only
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          gh api 'repos/dooocs/ahaIndex2/contents/src/data?ref=main' --jq '.[].name' > names.txt
+          if grep -Fxq 'free-resources.json' names.txt; then
+            gh api 'repos/dooocs/ahaIndex2/contents/src/data/free-resources.json?ref=main' > prior.json
+            jq -er '.content' prior.json | base64 -d > free-previous.json
+          fi
+      - name: Collect and verify official eligibility, region and free quotas
+        run: python -m stages.free_resources
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: free-resources-review
+          path: free-review/
+          retention-days: 14
+      - name: Publish validated free resources only
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          sha=""
+          if test -f prior.json; then sha=$(jq -er '.sha' prior.json); fi
+          jq -n --arg sha "$sha" --rawfile catalog free-review/catalog.json \
+            '{message:"更新大陆免费资源核验记录",branch:"main",content:($catalog|@base64)} + (if $sha=="" then {} else {sha:$sha} end)' \
+            | gh api --method PUT repos/dooocs/ahaIndex2/contents/src/data/free-resources.json --input - --jq '.commit.html_url'
