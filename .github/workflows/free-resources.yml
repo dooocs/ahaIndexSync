@@ -56,7 +56,7 @@ jobs:
           name: free-resources-review
           path: free-review/
           retention-days: 14
-      - name: Publish validated free resources only
+      - name: Publish verified offers and separate candidate records
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -65,5 +65,5 @@ jobs:
           sha=""
           if test -f prior.json; then sha=$(jq -er '.sha' prior.json); fi
           jq -n --arg sha "$sha" --rawfile catalog free-review/catalog.json \
-            '{message:"更新大陆免费资源核验记录",branch:"main",content:($catalog|@base64)} + (if $sha=="" then {} else {sha:$sha} end)' \
+            '{message:"更新免费资源与独立的待核验清单",branch:"main",content:($catalog|@base64)} + (if $sha=="" then {} else {sha:$sha} end)' \
             | gh api --method PUT repos/dooocs/ahaIndex2/contents/src/data/free-resources.json --input - --jq '.commit.html_url'

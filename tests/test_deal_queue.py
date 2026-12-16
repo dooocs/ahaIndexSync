@@ -68,3 +68,30 @@ class CouponTests(unittest.TestCase):
         for altered in (text+"已暂停",text.replace("每单仅可用","每单不限"),
                         text.replace("每日名额不设上限","限量"),text.replace("88元","80元")):
             self.assertFalse(bundle(row,{**pages,MEITUAN:altered},AT))
+
+
+class ReviewCandidates(unittest.TestCase):
+    def test_unverified_deals_never_reuse_verified_fields(self):
+        from stages.deal_candidates import deal_candidates
+        d=dict(status="待核实", reason="缺少证据", assessment="内部审核摘要",priority=1)
+        c=dict(JB,title='Example',url=PACK+'#example')
+        items=deal_candidates([c,c],[d,d],AT,AT)
+        self.assertEqual(len(items),1)
+        self.assertEqual(items[0]['group'],'edu')
+        self.assertNotIn('内部审核摘要',str(items))
+        self.assertNotIn('reviewedAt',items[0])
+        self.assertNotIn('claim',items[0])
+        self.assertFalse(deal_candidates([c],[dict(d,status="入选")],AT,AT))
+        self.assertFalse(deal_candidates([c],[dict(d,status="重复")],AT,AT))
+
+    def test_hard_exclusions_and_deadlines_survive(self):
+        from stages.deal_candidates import deal_candidates
+        d=dict(status="待核实",reason="缺证")
+        for r in [dict(BANK,title="MacBook Pro 教育价"), dict(BANK,content="仅限美国用户"),
+                  dict(BANK,title="免费试用7天"), dict(BANK,title="电话 13800000000"),
+                  dict(BANK,url="https://not-a-bank.example/"),dict(BANK,url=BANK["url"]+"?code=123"),
+                  dict(BANK,deal={"ends_on":"2026-12-15"}),dict(BANK,_observed=(AT-timedelta(days=2)).isoformat())]:
+            self.assertFalse(deal_candidates([r],[d],AT,AT))
+        end=AT+timedelta(minutes=10)
+        row=dict(BANK,deal={"expires_at":end.isoformat()})
+        self.assertEqual(deal_candidates([row],[d],AT,AT)[0]['until'],int(end.timestamp()*1000))

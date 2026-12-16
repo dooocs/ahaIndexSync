@@ -16,6 +16,7 @@ from urllib.parse import urlsplit, urljoin
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 from stages.free_plans import PLANS
+from stages.free_candidates import free_candidates
 from stages.free_discovery import INDEX, OCR, POLICIES, SOURCES, WATCH, extract, metered_apis, scan, research
 from functools import lru_cache
 
@@ -297,6 +298,7 @@ def main():
     result = merge(current, decisions, snapshot, datetime.now(CN), plans)
     if Path("providers.json").is_file():
         verify_manifest(result, json.loads(Path("providers.json").read_text()))
+    result["candidates"] = free_candidates(discovery, result, now)
     dump(folder/"catalog.json", result)
     print("Fresh:", len(current["offers"]), "public:", len(result["offers"]))
     if not previous.exists() and {o["group"] for o in current["offers"]} != {"api", "host", "saas"}:

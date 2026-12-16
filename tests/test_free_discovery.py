@@ -72,3 +72,39 @@ class FreeDiscoveryTests(unittest.TestCase):
                     "https://help.aliyun.com/terms","/terms#auth","/pricing/"):
             parser.feed('<a href="'+url+'">policy</a>')
         self.assertEqual(parser.links,["https://dev.qweather.com/pricing/"])
+
+
+class DirectoryProjection(unittest.TestCase):
+    def test_source_is_pinned_and_only_safe_fields_display(self):
+        from stages.free_candidates import free_candidates
+        sample="## APIs, Data and ML\n- [Source X](https://example.org/test?promo=xy) 100 calls per day\n"
+        now=datetime.now(CN)
+        with TemporaryDirectory() as folder:
+            data=scan(now,lambda url:(sample if url==INDEX else "",None),Path(folder)/"dir")
+            research(now,data,Path(folder)/"follow",lambda url:[])
+        rows=free_candidates(data,{"offers":[]},now)
+        item=next(i for i in rows if i['name']=='Source X')
+        self.assertEqual(item['quota'],'100 次调用 / 天')
+        self.assertTrue(item['url'].endswith('README.md#L2'))
+        self.assertNotIn('promo',str(item))
+        self.assertTrue(set(item).isdisjoint({'hints','sha256','reviewedAt','scope','verification'}))
+        self.assertFalse(any(r['name']=='Source X' for r in free_candidates(data,{"offers":[{"name":"Source X"}]},now)))
+        data['candidates'][0]['description']='not available in China'
+        self.assertFalse(any(r['name']=='Source X' for r in free_candidates(data,{"offers":[]},now)))
+
+    def test_exclude_trial_and_restricted_sources(self):
+        from stages.free_candidates import free_candidates
+        def entry(text):
+            return dict(domain="example.org",origin="free-for-dev",next="needOfficialSource",
+                        hints={},name="A",group="api",description=text)
+        self.assertFalse(free_candidates(dict(probes=[], candidates=[entry("7-day free trial"),entry("US residents only")]),{"offers":[]},datetime.now(CN)))
+
+    def test_cloud_products_are_not_all_servers(self):
+        from stages.free_candidates import classify, numeric
+        def cloud(name,domain):
+            return classify(dict(name=name,group="host",section="major cloud providers",domain=domain))
+        self.assertEqual(cloud("Docs","zoho.com"),("Zoho Docs","saas","文档处理"))
+        self.assertEqual(cloud("Lambda","aws.amazon.com"),("AWS Lambda","host","函数计算"))
+        self.assertEqual(cloud("SES","aws.amazon.com"),("AWS SES","api","邮件服务"))
+        self.assertEqual(cloud("D1","developers.cloudflare.com"),("Cloudflare D1","saas","数据库"))
+        self.assertEqual(numeric("3.000 messages/month (6mo)")[0],"免费档待查")

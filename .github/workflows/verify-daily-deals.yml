@@ -91,7 +91,7 @@ jobs:
           path: reviewed/
           if-no-files-found: error
           retention-days: 14
-      - name: Publish only the reviewed catalog
+      - name: Publish checked offers and separate candidate records
         if: github.event_name != 'workflow_dispatch' || (inputs.publish && inputs.edition == '')
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -101,5 +101,5 @@ jobs:
           sha=$(jq -er .sha snapshot.json)
           if cmp -s reviewed/catalog.json previous.json; then exit 0; fi
           jq -n --arg sha "$sha" --rawfile catalog reviewed/catalog.json \
-            '{message:"更新已核验福利与领取攻略",branch:"main",sha:$sha,content:($catalog|@base64)}' \
+            '{message:"更新已核验福利与待核验活动",branch:"main",sha:$sha,content:($catalog|@base64)}' \
             | gh api --method PUT "$endpoint" --input - --jq '.commit.html_url'
