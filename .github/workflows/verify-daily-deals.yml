@@ -1,7 +1,5 @@
 name: Research public deals
 on:
-  schedule:
-    - cron: '27 0,11 * * *'
   push:
     branches: [main]
     paths:
