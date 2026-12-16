@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from supabase import Client
 from pipeline.config_loader import PipelineConfig
+from pipeline.editorial import source_material
+from infra.time_utils import today_str
 from infra.db import get_pending_items_with_content, upsert_processed_item, table_names
 from infra.llm import call_llm
 from infra.display_metrics import build_display_metrics
@@ -23,13 +25,21 @@ def _process_item(item: RawItem, content: ContentRecord, config: PipelineConfig,
             print("  ⚠️ process_main prompt 未配置")
             return False, item.title
 
-        prompt = prompt_cfg.render(
-            source_name=item.source_name,
-            source_tag=item.extra.get("source_tag", ""),
-            title=item.title,
-            body_text=item.body_text[:800] if item.body_text else "无",
-            raw_metrics=json.dumps(item.raw_metrics, ensure_ascii=False),
-        )
+        if "{source_json}" in prompt_cfg.template:
+            material = source_material(item.title, item.body_text, item.published_at, item.source_name,
+                                       item.content_type, item.original_url, item.raw_metrics)
+            prompt = prompt_cfg.render(
+                edition_date=snapshot_date or today_str(),
+                source_json=json.dumps(material, ensure_ascii=False),
+            )
+        else:
+            prompt = prompt_cfg.render(
+                source_name=item.source_name,
+                source_tag=item.extra.get("source_tag", ""),
+                title=item.title,
+                body_text=item.body_text[:800] if item.body_text else "无",
+                raw_metrics=json.dumps(item.raw_metrics, ensure_ascii=False),
+            )
 
         system_cfg = config.get_prompt("process_system")
         system_prompt = system_cfg.template if system_cfg else "You only output JSON."

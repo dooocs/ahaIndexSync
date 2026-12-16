@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 import json
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from supabase import Client
+from pipeline import editorial
 from pipeline.config_loader import PipelineConfig, RankGroupConfig, TagSlotConfig
 from infra.db import table_names, item_enrichments_table
 from infra.llm import _model_extra_body, _handle_invalid_temperature, _resolve_temperature, make_llm_client
@@ -213,6 +213,9 @@ def _candidate_block(
     enrichment_map: dict[str, dict[str, dict]],
 ) -> str:
     item_id = c.get("item_id")
+    if "_source" in c:
+        hints = _format_enrichment_hint(enrichment_map.get(item_id) or {})
+        return editorial.candidate_json(i + 1, c, hints)
     lines = [
         f"[{i+1}] 来源:{c['source_name']}",
         f"类型:{c.get('content_type','')}",
@@ -269,7 +272,8 @@ def _score_batch_with_llm(
     enrichment_map: dict[str, dict[str, dict]],
     batch_label: str,
 ) -> list[dict]:
-    """对一小批候选调 LLM 打分，返回 records。LLM 失败时返回 aha_index 降级 records。"""
+    """Score one batch. The legacy template alone supports fallback to aha_index."""
+    v3 = editorial.uses_v3(config)
     prompt_cfg = config.get_prompt("rank_candidate")
     idea_cfg = config.get_prompt("rank_idea")
     scoring_cfg = config.get_prompt("rank_scoring")
@@ -285,6 +289,8 @@ def _score_batch_with_llm(
         count=str(len(candidates)),
         idea_guide=idea_cfg.template if idea_cfg else "",
         scoring_guide=scoring_cfg.template if scoring_cfg else "",
+        edition_date=today_str(),
+        recent_titles=json.dumps(candidates[0].get("_recent", []), ensure_ascii=False),
         candidate_text=candidate_text,
     )
 
@@ -298,6 +304,7 @@ def _score_batch_with_llm(
 
     max_attempts = max(1, prompt_cfg.max_retries if hasattr(prompt_cfg, 'max_retries') else 2)
     attempt = 0
+    temperature_retries = 2
     while attempt < max_attempts:
         try:
             response = client.chat.completions.create(
@@ -313,6 +320,10 @@ def _score_batch_with_llm(
 
             result = json.loads(content)
             scores = result.get("scores", [])
+            if v3:
+                records = editorial.scored_records(candidates, scores)
+                time.sleep(prompt_cfg.request_interval)
+                return records
             score_map: dict[int, dict] = {}
             for s in scores:
                 idx = s.get("index", 0) - 1
@@ -325,7 +336,8 @@ def _score_batch_with_llm(
         except Exception as e:
             err_str = str(e)
             fallback_temp = _handle_invalid_temperature(prompt_cfg.model, temperature, err_str)
-            if fallback_temp is not None:
+            if fallback_temp is not None and temperature_retries:
+                temperature_retries -= 1
                 temperature = fallback_temp
                 continue  # 温度回退不消耗 attempt
 
@@ -337,6 +349,18 @@ def _score_batch_with_llm(
                 time.sleep(wait)
                 attempt += 1
                 continue
+
+            if v3:
+                if getattr(e, "status_code", None) == 402 or "insufficient balance" in err_str.lower():
+                    raise RuntimeError("日报精排余额不足，已停止发布") from e
+                if isinstance(e, (ValueError, TypeError, AttributeError)) and attempt + 1 < max_attempts:
+                    attempt += 1
+                    continue
+                if not is_content_filter:
+                    raise RuntimeError(f"日报精排失败 [{group}/{batch_label}]，保留原有展示") from e
+                print(f"::warning::[{group}/{batch_label}] 精排内容过滤，跳过本批")
+                return [{"item": c, "ai_score": None, "ai_detail": {"flagged": "content_filter"},
+                         "tags": [], "comment": "", "selected": False} for c in candidates]
 
             if is_content_filter:
                 print(f"  ⚠️ [{group}/{batch_label}] LLM 内容过滤或空返，降级为 aha_index 排序并标记 flagged=content_filter: {err_str[:100]}")
@@ -356,6 +380,8 @@ def _ai_score(
     enrichment_map: dict[str, dict[str, dict]],
 ) -> tuple[list[dict], list[dict]]:
     prompt_cfg = config.get_prompt("rank_candidate")
+    if editorial.uses_v3(config) and not api_key:
+        raise RuntimeError("日报精排缺少模型密钥，已停止发布")
     if not api_key or not candidates or not prompt_cfg:
         sorted_items = sorted(candidates, key=lambda x: x.get("aha_index", 0), reverse=True)
         records = [{"item": item, "ai_score": None, "tags": [], "comment": "AI 不可用", "selected": i < limit, "ai_detail": {}} for i, item in enumerate(sorted_items)]
@@ -384,6 +410,10 @@ def _ai_score(
             batch, group, config, api_key, enrichment_map, label,
         )
         all_records.extend(batch_records)
+
+    if editorial.uses_v3(config):
+        # The edition editor compares groups and events before filling any slots.
+        return [], all_records
 
     all_records.sort(key=lambda r: r.get("ai_score") or 0, reverse=True)
     # The supplement has its own supply. Fill every ordinary group from the
@@ -487,7 +517,9 @@ def run_rank(
     candidates: 上游 coarse_filter 传入的候选列表。
       - 若为 None，退化为从 processed_items 读取并做基本去重，保证向后兼容。
     """
-    _, processed_table, display_table, _ = table_names(table_suffix)
+    tables = table_names(table_suffix)
+    _, processed_table, display_table, _ = tables
+    v3 = editorial.uses_v3(config)
     api_key = os.getenv("DEEPSEEK_API_KEY", "")
     today = today_str()
 
@@ -504,6 +536,9 @@ def run_rank(
     if not data:
         print("✅ 无数据，退出")
         return {"display_count": 0}
+
+    if v3:
+        data = editorial.prepare_candidates(sb, tables, data, today)
 
     item_ids = [d["item_id"] for d in data]
     enrichment_map = _fetch_enrichment_map(sb, item_ids, today, table_suffix)
@@ -532,6 +567,11 @@ def run_rank(
             group_candidates, group_cfg.group_name, group_cfg.limit,
             config, api_key, enrichment_map,
         )
+        if v3:
+            for record in records:
+                record["group"] = group_cfg.group_name
+            all_records.extend(records)
+            continue
         # Also block replacement via legacy deal slots or a second tag.
         all_records.extend(r for r in records if today < DEALS_SEPARATE_FROM or "deal" not in (r.get("tags") or []))
 
@@ -553,7 +593,22 @@ def run_rank(
             display_rows.append(row)
             rank += 1
 
-    if all_records and config.tag_slots:
+    if v3:
+        chosen = editorial.select_edition(all_records, config)
+        for rank, record in enumerate(chosen, 1):
+            row = _build_display_row(record["item"], rank, today)
+            row["aha_index"] = record["ai_score"] / 100
+            _attach_enrichment(row, enrichment_map)
+            display_rows.append(row)
+        for record in all_records:
+            audit_updates.append((record["item"]["item_id"], {
+                "rank_group": record["group"],
+                "rank_action": "selected" if record["selected"] else "filtered_by_ai",
+                "rank_score": record["ai_score"], "rank_detail": record["ai_detail"],
+            }))
+        if not display_rows:
+            raise RuntimeError("日报无合格精排结果，保留原有展示")
+    elif all_records and config.tag_slots:
         display_rows = _apply_tag_slots(
             display_rows,
             all_records,
