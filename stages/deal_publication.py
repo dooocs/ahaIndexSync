@@ -72,6 +72,12 @@ def main():
     current = json.loads(path.read_text())
     catalog = combine(current, json.loads(previous.read_text()) if previous.is_file() else {},
                       report["decisions"], report["stats"], datetime.now(CN))
+    # A verified offer carried through a transport failure must not also
+    # appear in the review queue. Never promote a candidate to an offer.
+    active = {o["origin"] for o in catalog["offers"]}
+    urls = {o["url"] for o in catalog["offers"]}
+    catalog["candidates"] = [c for c in catalog.get("candidates", [])
+                              if c["id"] not in active and c["url"] not in urls]
     path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n")
     print("可发布福利", len(catalog["offers"]))
 

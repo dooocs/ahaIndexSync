@@ -120,7 +120,7 @@ def metered_apis(html):
 def directory(text):
     """Only keep public names/domain labels. No URL in this feed is ever fetched."""
     category = None
-    for line in text.splitlines():
+    for lineno,line in enumerate(text.splitlines(),1):
         if line.startswith('## '):
             heading = line[3:].strip().lower()
             category = None
@@ -137,7 +137,7 @@ def directory(text):
             name, domain = match.groups()
             domain = domain.lower().removeprefix('www.')
             if re.fullmatch(r'[\w .+&/-]{2,65}', name) and re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z]{2,20}',domain):
-                yield category, name.strip(), domain, sha256(line.strip().encode()).hexdigest(), line[match.end():][:600]
+                yield category, name.strip(), domain, sha256(line.strip().encode()).hexdigest(), line[match.end():].strip(" -–—")[:600], lineno, heading
 
 
 def official_index(text):
@@ -149,11 +149,11 @@ def official_index(text):
         if re.search('免费|开通|立即|试用|体验|购买|价格|教程|文档|更多|即可|常见问题',label):
             continue
         group = 'host' if re.search('云服务器|云函数|应用托管',label) else 'api' if re.search('API|识别|模型|翻译|语音',label) else 'saas'
-        yield group, label, '', sha256(label.encode()).hexdigest(), label
+        yield group, label, '', sha256(label.encode()).hexdigest(), label, None, ""
 
 
 def scan(now, getter, cache):
-    """Candidate tracking only. Content from these sources never enters the public catalog."""
+    """Track discovery separately from verified offers. Only project public candidate fields."""
     prev = json.loads(cache.read_text()) if cache.exists() else {}
     probes, leads, sources = [], {}, []
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -163,11 +163,11 @@ def scan(now, getter, cache):
         text, error = fetched[url]
         found = list(directory(text) if url == INDEX else official_index(text))
         sources.append(dict(origin=origin, count=len(found), error=error or (None if found else '未识别目录')))
-        for group, name, domain, fingerprint, description in found[:1600]:
+        for group, name, domain, fingerprint, description, line, section in found[:1600]:
             ident = sha256((origin+'|'+group+'|'+domain+'|'+name.lower()).encode()).hexdigest()[:24]
             prior = prev.get(ident,{})
             hints = prior["hints"] if prior.get("hash")==fingerprint and "hints" in prior else extract(description)
-            leads.setdefault(ident,dict(group=group,name=name,domain=domain,origin=origin,hash=fingerprint,hints=hints))
+            leads.setdefault(ident,dict(group=group,name=name,domain=domain,origin=origin,hash=fingerprint,hints=hints,description=description,line=line,section=section))
     # Resolve only exact domain matches to pinned documentation. One request
     # per provider even when the directory lists several products or tiers.
     matched = {r['domain']: r['group'] for r in leads.values() if r['domain'] in POLICIES}

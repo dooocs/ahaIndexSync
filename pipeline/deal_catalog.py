@@ -12,6 +12,7 @@ from stages.deal_evidence import collect_evidence
 from stages.deal_review import CN, instant
 from stages.deal_analyst import Analyst
 from stages.deal_research import run
+from stages.deal_candidates import deal_candidates
 
 
 def load_collection(sb, day, *, history=False):
@@ -77,6 +78,7 @@ def load_collection(sb, day, *, history=False):
                 existing.add(identity)
                 row["deal"] = (row.pop("context_content") or {}).get("deal") or {}
                 row["_prior"] = prior["id"]
+                row["_observed"] = prior["finished_at"]
                 rows.append(row)
     return batch, rows
 
@@ -96,6 +98,7 @@ def main():
     active = {o["origin"] for o in json.loads(previous.read_text())["offers"]} if previous.exists() else set()
     queue_path = args.cache.with_name("queue-v2.json") if args.cache and not args.date else None
     offers, decisions, stats = run(rows, now, collect_evidence(rows), analyst, queue_path=queue_path, active=active)
+    candidates = deal_candidates(rows, decisions, now, checked)
     for row, decision in zip(rows, decisions):
         if row.get("_prior"):
             decision["replayedFrom"] = row["_prior"]
@@ -105,6 +108,7 @@ def main():
     print("研究统计", json.dumps(stats, ensure_ascii=False))
     offers.sort(key=lambda o: (-o["research"]["score"], o["title"]))
     catalog = {"version": 1, "checkedAt": now.isoformat(), "collectedAt": checked.isoformat(), "offers": offers}
+    catalog["candidates"] = candidates
     args.output.mkdir(parents=True, exist_ok=True)
     for name, data in (("catalog", catalog), ("decisions", {"batch": batch["id"], "stats": stats, "decisions": decisions})):
         (args.output / (name + ".json")).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
