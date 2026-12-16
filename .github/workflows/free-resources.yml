@@ -1,7 +1,5 @@
 name: Verify mainland free resources
 on:
-  schedule:
-    - cron: '16 1 * * *'
   push:
     branches: [main]
     paths: &resources

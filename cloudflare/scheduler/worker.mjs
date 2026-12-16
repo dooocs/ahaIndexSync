@@ -6,6 +6,7 @@ const tasks = [
   [collect, 'deal_sources.yml', [17], [23], { write_supabase: true }],
   [collect, 'feed_collect.yml', [0], feedHours, { write_supabase: true, include_disabled: false }],
   [collect, 'fitness_photos.yml', [17], [0]],
+  [sync, 'free-resources.yml', [16], [1]],
   [sync, 'daily.yml', [0], [18], { scheduled: true }],
   [sync, 'daily-lifecycle.yml', [35], [10], { scheduled: true }],
   [sync, 'verify-daily-deals.yml', [27], [0, 11], { publish: true }],

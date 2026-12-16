@@ -52,6 +52,7 @@ test('24 hours match every former schedule, including simultaneous and overnight
   at('deal_sources.yml', [23], [17])
   at('feed_collect.yml', feed, [0])
   at('fitness_photos.yml', [0], [17])
+  at('free-resources.yml', [1], [16])
   at('daily.yml', [18], [0])
   at('daily-lifecycle.yml', [10], [35])
   at('verify-daily-deals.yml', [0, 11], [27])
@@ -61,7 +62,7 @@ test('24 hours match every former schedule, including simultaneous and overnight
   at('people-avatars.yml', [21], [30])
   at('renew-https.yml', [2], [17])
   for (let minute = 0; minute < 1440; minute++) await trigger(env, day + minute * 60000)
-  assert.equal(posts.length, 99)
+  assert.equal(posts.length, 100)
   for (const [file, expected] of Object.entries(times)) {
     const runs = db.prepare("SELECT slot FROM dispatches WHERE file=? AND state='accepted' AND run_id IS NOT NULL ORDER BY slot").all(file)
     assert.deepEqual(runs.map(r => (r.slot - day / 1000) / 60), expected)
