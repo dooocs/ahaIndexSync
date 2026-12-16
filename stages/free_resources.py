@@ -18,7 +18,7 @@ from urllib.request import build_opener, HTTPRedirectHandler, Request
 from stages.free_plans import PLANS
 
 CN = timezone(timedelta(hours=8))
-TTL = timedelta(hours=48)
+TTL = timedelta(hours=30)
 SITES = {"help.aliyun.com", "cloud.tencent.com", "edgeone.cloud.tencent.com"}
 NEGATIVE = re.compile(
     r"(?:暂不支持|不支持|不面向|暂停|停止|已关闭)(?:向)?(?:中国)?(?:内地|大陆|个人用户|个人开发者)(?:地区|用户|开通|使用|注册|服务)|"
