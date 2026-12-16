@@ -1,7 +1,7 @@
 """Research one completed observation window without changing the daily briefing."""
 from __future__ import annotations
 
-from collections import Counter
+from stages import deal_queue
 from datetime import timedelta
 import json
 import re
@@ -18,7 +18,8 @@ from stages.deal_sources import (AZURE, DEV, FOLLOW_UP, LEADS, PACK, fetch, pack
                                  source_link)
 
 MIN_SCORE = 65
-MAX_DEEP = 30
+DAILY_DISCOVERY = 72
+CATCHUP = 220
 
 
 def excerpt(text, anchors, limit=1400):
@@ -66,36 +67,6 @@ def references(rows, selected, scores, getter):
     more = getter([u for _, follow in plans.values() for u in follow if u and u not in first])
     pages = {url: body for url, (body, _) in {**first, **more}.items() if body}
     return {i: {u: pages[u] for u in a+b if u in pages} for i, (a, b) in plans.items()}
-
-
-def shortlist(rows, decisions, seeds, screens):
-    picks = []
-    for i in sorted(screens.keys() | seeds.keys()):
-        row = rows[i]
-        if decisions[i]["status"] in ("不入选", "重复"):
-            continue
-        if pack_slug(row) == "microsoft" and any(rows[j]["sub_source_type"] == "deals_azure_student" for j in seeds):
-            decisions[i].update(status="重复", reason="Azure 学生权益已使用微软直接来源复核")
-            continue
-        if i in seeds or pack_slug(row) == "jetbrains" or any(k in row["title"] for k in FOLLOW_UP) or (
-                row["sub_source_type"] == "deals_psbc" and "肯德基" in row["title"]):
-            picks.append(i)
-
-    def rank(i):
-        return (-screens.get(i, [0])[0], i)
-    picks = sorted(set(picks), key=rank)[:MAX_DEEP]
-    used = Counter(rows[i]["sub_source_type"] for i in picks)
-    for i in sorted(screens, key=rank):
-        if len(picks) >= MAX_DEEP:
-            break
-        source = rows[i]["sub_source_type"]
-        if i in picks or decisions[i]["status"] in ("不入选", "重复") or screens[i][0] < 4 or used[source] >= 5:
-            continue
-        if not (source_link(rows[i]) or pack_slug(rows[i]) in DEV):
-            continue
-        picks.append(i)
-        used[source] += 1
-    return picks
 
 
 def official_cash(row, sources, now):
@@ -174,7 +145,12 @@ def summarize(row, pages, evidence):
                 sections.append(urlsplit(url).netloc + " " + conditions[0] + " " + supply[0])
                 continue
         if url == PACK:
-            pattern = re.escape(row["title"]) + r"\s+About"
+            # Match this card only. Never substitute navigation or another benefit.
+            title = re.escape(row["title"])
+            card = re.search(r"About\s+"+title+r"(?=\s).{1,1800}?(?= Tags | Get help at | About |$)",text,re.I)
+            if card and "Offer" in card[0]:
+                sections.append("education.github.com " + card[0])
+            continue
         elif url == AZURE_REGION:
             pattern = "China is included"
         elif url == AZURE_TERMS:
@@ -190,7 +166,7 @@ def summarize(row, pages, evidence):
     return "\n".join(sections)[:4500]
 
 
-def run(rows, now, evidence, analyst, getter=fetch):
+def run(rows, now, evidence, analyst, getter=fetch, *, queue_path=None, active=()):
     _, audit = evaluate(rows, now, evidence)
     seeds, inputs, seen = {}, {}, set()
     community = [r["title"] for r in rows if r["sub_source_type"] in
@@ -217,7 +193,13 @@ def run(rows, now, evidence, analyst, getter=fetch):
     screens = analyst.batch(inputs)
     for i, v in screens.items():
         audit[i].update(priority=v[0], focus=v[1])
-    selected = shortlist(rows, audit, seeds, screens)
+    state = deal_queue.load(queue_path, now)
+    # Keep the existing 55-call limit and reserve four possible repair calls.
+    capacity = max(0, 51 - analyst.calls) * 5
+    selected = deal_queue.choose(rows, audit, seeds, screens, now, state, active,
+                                 min(DAILY_DISCOVERY if state else CATCHUP, capacity))
+    for i in inputs.keys() - screens.keys() - set(selected):
+        audit[i]["queue"] = "screenFailed"
     sources = references(rows, selected, screens, getter)
     proposals, docs = {}, {}
     for i in selected:
@@ -281,4 +263,5 @@ def run(rows, now, evidence, analyst, getter=fetch):
     stats = dict(candidates=len(rows), initial=len(inputs), screened=len(screens), selected=len(selected),
                  investigated=len(docs), scored=len(votes), proven=len(proposals), approved=len(published),
                  cacheHits=analyst.hits, calls=analyst.calls, failures=analyst.failures)
+    stats.update(deal_queue.finish(rows, audit, selected, votes, state, now, queue_path))
     return list(published.values()), audit, stats

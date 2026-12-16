@@ -12,11 +12,11 @@ import re
 from time import sleep
 from unicodedata import normalize
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 from stages.free_plans import PLANS
-from stages.free_discovery import INDEX, OCR, SOURCES, metered_apis, scan
+from stages.free_discovery import INDEX, OCR, SOURCES, WATCH, extract, metered_apis, scan, research
 from functools import lru_cache
 
 CN = timezone(timedelta(hours=8))
@@ -134,6 +134,47 @@ def read(url, getter):
     return "", error
 
 
+class PolicyLinks(Article):
+    def __init__(self, root):
+        super().__init__()
+        self.root = root
+        self.links = []
+
+    def handle_starttag(self, name, attrs):
+        super().handle_starttag(name, attrs)
+        if name != "a" or self.skip:
+            return
+        href = dict(attrs).get("href")
+        if not href or len(href) > 240 or href.startswith("#"):
+            return
+        try:
+            link = urljoin(self.root, href)
+            part = checked_url(link)
+        except (ValueError, TypeError):
+            return
+        if (part.netloc == checked_url(self.root).netloc and link != self.root and link not in self.links
+                and re.search(r"/(?:pricing|terms|billing|limits|free-tier|free-plan|supported-countries|eligibility|rate-limits|regions)(?:[./-]|$)",part.path,re.I)
+                and not re.search("login|signup|subscribe|account/|checkout|delete|activate|upgrade|purchase",part.path,re.I)):
+            self.links.append(link)
+
+
+def follow(root):
+    """Only policy pages on the same preapproved host, never directory destinations."""
+    if root not in {row[2] for row in WATCH.values()}:
+        return []
+    html, error = read(root, download)
+    if error:
+        return []
+    parser = PolicyLinks(root)
+    parser.feed(html)
+    pages = []
+    for url in parser.links[:2]:
+        body, error = read(url, lambda u: visible(download(u)))
+        pages.append(dict(url=url, error=error, hints=extract(body),
+                          sha256=sha256(body.encode()).hexdigest() if body else None))
+    return pages
+
+
 def record(plan, now):
     return dict(id=plan.id, group=plan.group, name=plan.name, use=plan.use, amount=plan.amount,
                 unit=plan.unit, cycle=plan.cycle, limit=plan.limit, need=plan.need,
@@ -199,7 +240,10 @@ def merge(current, decisions, previous, now, plans=PLANS):
             continue
         row = old[p.id]
         checked = datetime.fromisoformat(row["reviewedAt"])
-        if checked <= stamp and checked+TTL > now and row == record(p, checked):
+        expected = record(p, checked)
+        if "access" not in row:
+            expected.pop("access")  # pre-migration snapshot
+        if checked <= stamp and checked+TTL > now and row == expected:
             fresh.append(row)
     return {**current, "offers": fresh}
 
@@ -212,7 +256,8 @@ def verify_manifest(result, providers):
     names = {h:k for k,hosts in providers.items() for h in hosts}
     for offer in result["offers"]:
         keys = {names.get(checked_url(offer[k]).netloc) for k in ("url","evidence","identity")}
-        if len(keys) != 1 or None in keys:
+        if len(keys) != 1 or None in keys or any(not re.fullmatch(
+                r"https://[a-z0-9.-]+/[a-zA-Z0-9_./~-]+",offer[k]) for k in ("url","evidence","identity")):
             raise ValueError("前端服务商与三项核验来源不一致：" + offer["id"])
 
 
@@ -221,10 +266,26 @@ def main():
     folder.mkdir(exist_ok=True)
     now = datetime.now(CN).replace(microsecond=0)
     discovery = scan(now, probe, Path(".free-index/seen.json"))
+    research(now, discovery, Path(".free-index/research.json"), follow)
+    print("Lead research",discovery["stats"])
     dump(folder/"discovery.json",discovery)
     print("Directories",discovery["sources"],discovery["change"],discovery["groups"],"watch",len(discovery["probes"]))
     html, error = read(OCR.terms.url, download)
+    # A temporary outage may carry a previously checked row to its own expiry.
+    # Recreate only the table structure from the last successful first-party
+    # check. Cached data cannot serve as current evidence or bypass collect().
+    table_cache = Path(".free-index/ocr-table.json")
     latest = metered_apis(html)
+    if error and error != "已撤下" and table_cache.is_file():
+        latest = metered_apis(json.loads(table_cache.read_text())["table"])
+    elif not error:
+        from stages.free_discovery import Tables
+        from html import escape
+        parser = Tables()
+        parser.feed(html)
+        tables = "".join("<table>" + "".join("<tr>"+"".join("<td>"+escape(v)+"</td>" for v in row)
+                  +"</tr>" for row in table)+"</table>" for table in parser.tables)
+        dump(table_cache, dict(table=tables[:180000]))
     plans = PLANS + tuple(latest)
     print("Auto-discovered product families:", len(latest), error or "")
     current, decisions = collect(now, plans=plans)
@@ -234,7 +295,7 @@ def main():
     previous = Path("free-previous.json")
     snapshot = json.loads(previous.read_text()) if previous.exists() else {"version": 1, "offers": []}
     result = merge(current, decisions, snapshot, datetime.now(CN), plans)
-    if previous.exists():
+    if Path("providers.json").is_file():
         verify_manifest(result, json.loads(Path("providers.json").read_text()))
     dump(folder/"catalog.json", result)
     print("Fresh:", len(current["offers"]), "public:", len(result["offers"]))

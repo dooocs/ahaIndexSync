@@ -19,7 +19,7 @@ OCR = next(p for p in PLANS if p.id == "ali-ocr")
 # make an arbitrary link from a directory into a network destination.
 CATALOGS = {
     INDEX: "free-for-dev",
-    "https://www.aliyun.com/free": "阿里云免费中心",
+    "https://free.aliyun.com/": "阿里云免费中心",
     "https://cloud.tencent.com/act/free": "腾讯云免费中心",
 }
 SOURCES = frozenset(CATALOGS) | {row[2] for row in WATCH.values()}
@@ -113,7 +113,7 @@ def directory(text):
             name, domain = match.groups()
             domain = domain.lower().removeprefix('www.')
             if re.fullmatch(r'[\w .+&/-]{2,65}', name) and re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z]{2,20}',domain):
-                yield category, name.strip(), domain, sha256(line.strip().encode()).hexdigest()
+                yield category, name.strip(), domain, sha256(line.strip().encode()).hexdigest(), line[match.end():][:600]
 
 
 def official_index(text):
@@ -125,7 +125,7 @@ def official_index(text):
         if re.search('免费|开通|立即|试用|体验|购买|价格|教程|文档|更多|即可|常见问题',label):
             continue
         group = 'host' if re.search('云服务器|云函数|应用托管',label) else 'api' if re.search('API|识别|模型|翻译|语音',label) else 'saas'
-        yield group, label, '', sha256(label.encode()).hexdigest()
+        yield group, label, '', sha256(label.encode()).hexdigest(), label
 
 
 def scan(now, getter, cache):
@@ -139,9 +139,11 @@ def scan(now, getter, cache):
         text, error = fetched[url]
         found = list(directory(text) if url == INDEX else official_index(text))
         sources.append(dict(origin=origin, count=len(found), error=error or (None if found else '未识别目录')))
-        for group, name, domain, fingerprint in found[:1600]:
-            ident = sha256((origin+'|'+group+'|'+(domain or name)).encode()).hexdigest()[:24]
-            leads.setdefault(ident,dict(group=group,name=name,domain=domain,origin=origin,hash=fingerprint))
+        for group, name, domain, fingerprint, description in found[:1600]:
+            ident = sha256((origin+'|'+group+'|'+domain+'|'+name.lower()).encode()).hexdigest()[:24]
+            prior = prev.get(ident,{})
+            hints = prior["hints"] if prior.get("hash")==fingerprint and "hints" in prior else extract(description)
+            leads.setdefault(ident,dict(group=group,name=name,domain=domain,origin=origin,hash=fingerprint,hints=hints))
     for key, (group,name,url) in WATCH.items():
         text, error = fetched[url]
         state = '待核：缺大陆开户和适用条款'
@@ -151,7 +153,7 @@ def scan(now, getter, cache):
             state = '排除：服务或免费档已受限'
         elif not re.search(r'免费|free tier|free plan|no cost|free quota|free usage|per day',text,re.I):
             state = '待核：未确认持续免费额度'
-        probes.append(dict(id=key,group=group,name=name,url=url,reason=state,error=error,
+        probes.append(dict(id=key,group=group,name=name,url=url,reason=state,error=error,hints=extract(text),
                            sha256=sha256(text.encode()).hexdigest() if text else None))
     for key,r in leads.items():
         before = prev.get(key, {})
@@ -166,3 +168,68 @@ def scan(now, getter, cache):
     return dict(sources=sources, probes=probes, candidates=list(leads.values()),
                 change=dict(Counter(d['change'] for d in leads.values())),
                 groups=dict(Counter(d['group'] for d in leads.values())))
+
+
+SIGNALS = {
+    "recurring": r"每天|每月|每年|每小时|每周|每日|按月|永久免费|always free|(?:/|per )\s*(?:day|month|hour|year)|monthly|daily",
+    "quota": r"\d[\d, .]{0,14}(?:万|亿|[kmgt])?\s*(?:字符|次|人|页|封|分钟|份|个|条|积分|[kmgt]?b\b|users?|requests?|calls?|emails?|minutes?|credits?|projects?|builds?|hours?)",
+    "account": r"实名|个人认证|个人开发者|无需注册|sign[ -]?up|personal account|register for",
+    "mainland": r"中国大陆|中国内地|中国境内|大陆地区|内地用户|cn-hangzhou|ap-guangzhou|mainland china|china mainland",
+    "payment": r"绑卡|信用卡|按量付费|超出|自动续费|credit card|overage|billing account|pay.as.you.go",
+    "trial": r"限时试用|新用户专享|到期失效|free trial|trial period|first \d+ (?:days|months)",
+    "restriction": r"仅限境外|仅限企业|不支持中国大陆|不再支持新用户|停止发放新的免费资源包|us residents only|us.only\b|not available in china",
+}
+
+
+def extract(text):
+    """Short verbatim hints for the private worklist only, never publication proofs."""
+    result = {}
+    text = " ".join(text.split())
+    for name, pattern in SIGNALS.items():
+        hit = re.search(pattern, text, re.I)
+        if hit:
+            result[name] = text[max(0,hit.start()-24):hit.end()+34]
+    return result
+
+
+def research(now, discovery, cache, follow):
+    try:
+        history = json.loads(cache.read_text())
+    except (ValueError, OSError):
+        history = {}
+    work, saved = [], {}
+    for r in discovery['probes']:
+        before = history.get(r['id'])
+        if (before and before["sha256"] and before["sha256"] == r["sha256"] and
+                datetime.fromisoformat(before["at"]) > now-timedelta(days=1) and not before["retry"]):
+            r.update(research="reused", pages=before["pages"])
+            saved[r["id"]] = before
+        else:
+            work.append(r)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for r, pages in zip(work, pool.map(lambda item: follow(item['url']), work)):
+            r.update(research="checked", pages=pages)
+            saved[r["id"]] = dict(sha256=r["sha256"],at=now.isoformat(),pages=pages,
+                                  retry=bool(r["error"] or any(p["error"] for p in pages)))
+    for r in discovery["probes"]:
+        hints = set(r["hints"])
+        for page in r["pages"]:
+            hints.update(page["hints"])
+        r["missing"] = sorted({"mainland","account","quota","recurring"} - hints)
+        if "restriction" in hints and not r["error"]:
+            r["reason"] = "待核：官方资料包含限制，需确认适用范围"
+        elif not r["error"] and r["hints"]:
+            r["reason"] = "待核：" + ("缺少 " + "、".join(r["missing"]) if r["missing"] else "需确认所有条款属于同一免费档")
+    for lead in discovery["candidates"]:
+        lead["researchIds"] = []
+        for item in discovery["probes"]:
+            host = urlsplit(item["url"]).hostname
+            if lead["domain"] and (host == lead["domain"] or host.endswith("."+lead["domain"])):
+                lead["researchIds"].append(item["id"])
+        lead["next"] = ("review" if lead["researchIds"] else "restricted" if "restriction" in lead["hints"]
+                        else "checkTrial" if "trial" in lead["hints"] else "needOfficialSource")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(saved,ensure_ascii=False))
+    discovery["stats"] = dict(deep=len(work), reused=len(saved)-len(work),
+                              pages=sum(len(r["pages"]) for r in discovery["probes"]),
+                              reasons=dict(Counter(r["next"] for r in discovery["candidates"])))
