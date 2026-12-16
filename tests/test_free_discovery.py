@@ -98,3 +98,13 @@ class DirectoryProjection(unittest.TestCase):
             return dict(domain="example.org",origin="free-for-dev",next="needOfficialSource",
                         hints={},name="A",group="api",description=text)
         self.assertFalse(free_candidates(dict(probes=[], candidates=[entry("7-day free trial"),entry("US residents only")]),{"offers":[]},datetime.now(CN)))
+
+    def test_cloud_products_are_not_all_servers(self):
+        from stages.free_candidates import classify, numeric
+        def cloud(name,domain):
+            return classify(dict(name=name,group="host",section="major cloud providers",domain=domain))
+        self.assertEqual(cloud("Docs","zoho.com"),("Zoho Docs","saas","文档处理"))
+        self.assertEqual(cloud("Lambda","aws.amazon.com"),("AWS Lambda","host","函数计算"))
+        self.assertEqual(cloud("SES","aws.amazon.com"),("AWS SES","api","邮件服务"))
+        self.assertEqual(cloud("D1","developers.cloudflare.com"),("Cloudflare D1","saas","数据库"))
+        self.assertEqual(numeric("3.000 messages/month (6mo)")[0],"免费档待查")

@@ -35,7 +35,7 @@ TOP = {
 }
 USES = [
     (r'email|mail |smtp|inbox|newsletter','邮件服务'),(r'weather|climate','天气数据'),
-    (r'currenc|exchange rate','汇率数据'),(r'geocod|maps?|geolocation','地图定位'),
+    (r'currenc|exchange rate','汇率数据'),(r'geocod|\bmaps?\b|geolocation','地图定位'),
     (r'ocr|image|photo|picture|screenshot|video','图像视频'),
     (r'pdf|document generat','文档处理'),(r'ip address|ipinfo|geoip','IP 查询'),
     (r'web scrap|crawl|search engine|data extraction','网页检索'),
@@ -62,7 +62,7 @@ def numeric(text):
     match=QUOTA.search(text)
     if match and not re.search(r'\b(?:paid|costs?|trial|only for|starting at|per user)\b|\$',text,re.I):
         n,u,t=match.groups()
-        if len(n)<=12 and re.fullmatch(r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?',n):
+        if len(n)<=12 and not re.search(r'\.\d{3}$',n) and re.fullmatch(r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?',n):
             unit,period=UNITS[u.lower()],PERIODS[t.lower()]
             return f'{n} {unit} / {period}', '按'+period
     return '免费档待查','周期待查'
@@ -72,11 +72,69 @@ def norm(x):
     return re.sub(r'[^a-z0-9一-龥]','',x.lower())
 
 
+# A cloud provider's catalogue mixes compute with mail, databases and office
+# products. Only the compute and hosting entries belong in the hosting tab.
+CLOUD = {
+    '云主机': 'Compute Engine|Amazon Web Services|Microsoft Azure|Google Cloud Platform|IBM Cloud',
+    '应用托管': 'App Engine|App Service|Catalyst by Zoho',
+    '静态托管': 'Pages|Static Web Apps',
+    '容器托管': 'Google Kubernetes Engine|Azure Kubernetes Service|Cloud Run',
+    '函数计算': 'Cloud Functions|Functions|Lambda',
+    '数据库': 'Cloud Firestore|Cosmos DB|DynamoDB|Workers KV|D1',
+    '云存储': 'R2|Cloud Storage|Storage',
+    '云开发': 'Cloud Shell|DevTest Labs|Azure DevOps|Google Colab|Kaggle',
+    '持续集成': 'Cloud Build|CodeBuild|CodePipeline|Azure Pipelines',
+    '代码托管': 'CodeCommit', '监控告警': 'CloudWatch',
+    '数据分析': 'BigQuery|Zoho Apptics', '远程协作': 'ChromeRemoteDesktop|Zoho Assist',
+    '身份管理': 'Active Directory|Active Directory B2C|Zero Trust & SASE|Vault',
+    '网络服务': 'Load Balancer|Bandwidth|CloudFront|TURN|Cloudflare|Cloudflare Tunnel|Application Services',
+    '消息服务': 'SNS|SQS|Cloud Pub/Sub|Microsoft IoT Hub|Notification Hubs|Event Grid|Service Bus|Queues',
+    '模型服务': 'Cognitive Services|Google AI Studio', '网页检索': 'Cognitive Search',
+    '邮件服务': 'SES|Email|Campaigns', '项目管理':'Sprints|Projects',
+    '团队协作':'Zoho|Connect|Meeting|Showtime|Cliq', '文档处理':'Docs|Notebook|Wiki|Sign',
+    '问卷表单':'Forms|Surveys', '在线预约':'Bookings', '订阅收款':'Subscriptions|Checkout', '客服管理':'Desk',
+}
+CLOUD_USES = {key:use for use,names in CLOUD.items() for key in names.split('|')}
+PREFIX = {'zoho.com':'Zoho', 'azure.microsoft.com':'Azure', 'aws.amazon.com':'AWS',
+          'developers.cloudflare.com':'Cloudflare', 'cloud.google.com':'Google'}
+CLOUD_HOST = {'云主机','应用托管','静态托管','容器托管','函数计算'}
+SECTIONS = {'email':'邮件服务', 'ci and cd':'持续集成', 'design and ui':'设计素材',
+            'monitoring':'监控告警', 'analytics, events and statistics':'数据分析',
+            'data visualization on maps':'地图定位', 'baas':'后端服务',
+            'paas':'应用托管', 'web hosting':'网站托管', 'iaas':'云主机'}
+
+
+def classify(d):
+    name, group, host = d['name'], d['group'], d['domain']
+    section = d.get('section','')
+    if section == 'major cloud providers':
+        use = CLOUD_USES.get(name,'云服务')
+        if use in CLOUD_HOST:
+            group='host'
+        elif use in ('模型服务','网页检索','消息服务') or name == 'SES':
+            group='api'
+        else:
+            group='saas'
+        prefix=PREFIX.get(host)
+        if prefix and not name.startswith((prefix,'Microsoft','Amazon')):
+            name=prefix+' '+name
+        if use=='云主机' and not d.get('description'):
+            use='云平台'
+    elif section in SECTIONS:
+        use=SECTIONS[section]
+        if group=='host' and re.search('static (?:site|web)',d.get('description',''),re.I):
+            use='静态托管'
+    else:
+        use=next((label for pattern,label in USES if re.search(pattern,name+' '+d.get('description',''),re.I)),
+                 {'api':'数据接口','host':'云服务','saas':'在线工具'}[group])
+    return name,group,use
+
+
 def free_candidates(discovery, catalog, now):
     seen={norm(o['name']) for o in catalog['offers']}
     probes={p['id']:p for p in discovery['probes']}
     until=int((now+timedelta(days=3)).timestamp()*1000)
-    aliases={'tavilyai':'tavily','rendercom':'render','ipinfo':'ipinfolite','workers':'cloudflareworkers'}
+    aliases={'tavilyai':'tavily','rendercom':'render','ipinfo':'ipinfolite','workers':'cloudflareworkers','onesignalcom':'onesignal'}
     rows=[]
 
     def add(name, group, use, domain, url, source, text, check, rank):
@@ -104,14 +162,11 @@ def free_candidates(discovery, catalog, now):
     for d in discovery['candidates']:
         if not d['domain'] or d['origin']!='free-for-dev' or d['next'] in ('checkTrial','restricted'):
             continue
-        name,group,host=d['name'],d['group'],d['domain']
+        name,group,use=classify(d)
+        host=d['domain']
         text=d.get('description','')
         if 'restriction' in d['hints'] or 'trial' in d['hints'] or DISALLOW.search(host+' '+text):
             continue
-        use=next((label for pattern,label in USES if re.search(pattern,' '.join(
-            [name,text,d.get('section','')]),re.I)),{'api':'数据接口','host':'云服务','saas':'在线工具'}[group])
-        if group=='host' and use in ('数据库','云存储','邮件服务','监控告警','数据分析','持续集成','后端服务'):
-            group='saas'
         check='核对免费档和计费条件'
         if 'payment' in d['hints']: check='核对绑卡与超额费用'
         if group=='host': check='核对地域和续费条件'
