@@ -16,13 +16,13 @@ from urllib.parse import urlsplit, urljoin
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 from stages.free_plans import PLANS
-from stages.free_discovery import INDEX, OCR, SOURCES, WATCH, extract, metered_apis, scan, research
+from stages.free_discovery import INDEX, OCR, POLICIES, SOURCES, WATCH, extract, metered_apis, scan, research
 from functools import lru_cache
 
 CN = timezone(timedelta(hours=8))
 TTL = timedelta(hours=30)
 SITES = {urlsplit(doc.url).netloc for p in PLANS for doc in (p.terms,p.identity,p.access)}
-SITES.update(urlsplit(url).netloc for url in SOURCES)
+SITES.update(urlsplit(url).netloc for url in SOURCES | set(POLICIES.values()))
 NEGATIVE = re.compile(
     r"(?:暂不支持|不支持|不面向|暂停|停止|已关闭)(?:向)?(?:中国)?(?:内地|大陆|个人用户|个人开发者)(?:地区|用户|开通|使用|注册|服务)|"
     r"(?:中国大陆|中国内地|个人用户|个人开发者)(?:地区|用户)?(?:暂不支持|无法|不可)(?:注册|申请|开通|使用)|"
@@ -114,7 +114,7 @@ def fetch(url):
 
 
 def probe(url):
-    if url not in SOURCES:
+    if url not in SOURCES and url not in POLICIES.values():
         raise ValueError("未知来源")
     return read(url, lambda u: download(u) if u == INDEX else visible(download(u)))
 
@@ -160,7 +160,7 @@ class PolicyLinks(Article):
 
 def follow(root):
     """Only policy pages on the same preapproved host, never directory destinations."""
-    if root not in {row[2] for row in WATCH.values()}:
+    if root not in {row[2] for row in WATCH.values()} and root not in POLICIES.values():
         return []
     html, error = read(root, download)
     if error:

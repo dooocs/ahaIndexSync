@@ -56,6 +56,16 @@ class FreeDiscoveryTests(unittest.TestCase):
         self.assertEqual(visited,set(SOURCES))
         self.assertFalse(follow("https://example.org"))
 
+    def test_catalog_triggers_pinned_pricing_only(self):
+        listing = "## Web Hosting\n- [Netlify](https://netlify.com/adhoc) 100 calls per day"
+        visited = []
+        def get(url):
+            visited.append(url)
+            return (listing if url==INDEX else "", None)
+        with TemporaryDirectory() as tmp:
+            scan(datetime.now(CN),get,Path(tmp)/"seen")
+        self.assertEqual(set(visited)-SOURCES, {"https://www.netlify.com/pricing/"})
+
     def test_policy_pages_same_site_only(self):
         parser=PolicyLinks("https://dev.qweather.com/docs/")
         for url in ("/pricing/","https://example.org/pricing","/checkout/terms","/billing?key=x",

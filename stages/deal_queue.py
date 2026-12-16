@@ -5,7 +5,7 @@ from collections import Counter, defaultdict, deque
 from datetime import timedelta
 import hashlib
 import json
-from pathlib import Path
+from stages.deal_bundles import is_bundle
 import re
 
 from stages.deal_publication import origin
@@ -55,7 +55,7 @@ def choose(rows, audit, seeds, screens, now, state, active, limit):
         log["firstReview"] = not prior.get("last")
         state[ident] = dict(hash=checksum, first=prior.get("first", now.isoformat()),
                             seen=now.isoformat(), last=last, retry=prior.get("retry", False))
-        if (i in seeds or ident in active or slug == "jetbrains" or
+        if (i in seeds or ident in active or is_bundle(row) or slug == "jetbrains" or
             any(k in row["title"] for k in FOLLOW_UP) or
             (source == "deals_psbc" and "肯德基" in row["title"])):
             log["queue"] = "refresh"
@@ -75,12 +75,14 @@ def choose(rows, audit, seeds, screens, now, state, active, limit):
             log["queue"] = "cooldown"
             continue
         priority = screens[i][0]
-        if priority < 4 and not slug:
+        if priority < 3 and not slug:
             log["queue"] = "lowPriority"
             continue
         # Unseen or changed leads first. Aged work must not starve.
         age = now - instant(last or state[ident]["first"])
         lane = 0 if age >= timedelta(days=3) else 1 if not last else 2
+        if priority == 3 and not slug:
+            lane = 3
         log["queue"] = "waiting"
         lanes[lane][source].append(((-priority, -age.total_seconds(), ident), i))
 

@@ -22,6 +22,30 @@ CATALOGS = {
     "https://free.aliyun.com/": "阿里云免费中心",
     "https://cloud.tencent.com/act/free": "腾讯云免费中心",
 }
+# The directory may activate an adapter but cannot specify a destination.
+# The base paths are reviewed here. No redirects to outside domains.
+POLICIES = {
+    "netlify.com": "https://www.netlify.com/pricing/",
+    "vercel.com": "https://vercel.com/pricing",
+    "aws.amazon.com": "https://aws.amazon.com/free/",
+    "azure.microsoft.com": "https://azure.microsoft.com/en-us/pricing/free-services/",
+    "koyeb.com": "https://www.koyeb.com/pricing",
+    "upstash.com": "https://upstash.com/pricing",
+    "newrelic.com": "https://newrelic.com/pricing",
+    "postman.com": "https://www.postman.com/pricing/",
+    "huggingface.co": "https://huggingface.co/pricing",
+    "mailjet.com": "https://www.mailjet.com/pricing/",
+    "mailtrap.io": "https://mailtrap.io/pricing/",
+    "firecrawl.dev": "https://www.firecrawl.dev/pricing",
+    "figma.com": "https://www.figma.com/pricing/",
+    "airtable.com": "https://www.airtable.com/pricing",
+    "grafana.com": "https://grafana.com/pricing/",
+    "circleci.com": "https://circleci.com/pricing/",
+    "datadoghq.com": "https://www.datadoghq.com/pricing/",
+    "beeceptor.com": "https://beeceptor.com/pricing/",
+    "onesignal.com": "https://onesignal.com/pricing",
+    "buildkite.com": "https://buildkite.com/pricing",
+}
 SOURCES = frozenset(CATALOGS) | {row[2] for row in WATCH.values()}
 
 
@@ -144,7 +168,14 @@ def scan(now, getter, cache):
             prior = prev.get(ident,{})
             hints = prior["hints"] if prior.get("hash")==fingerprint and "hints" in prior else extract(description)
             leads.setdefault(ident,dict(group=group,name=name,domain=domain,origin=origin,hash=fingerprint,hints=hints))
-    for key, (group,name,url) in WATCH.items():
+    # Resolve only exact domain matches to pinned documentation. One request
+    # per provider even when the directory lists several products or tiers.
+    matched = {r['domain']: r['group'] for r in leads.values() if r['domain'] in POLICIES}
+    auto = {'policy-'+domain:(group,domain,POLICIES[domain]) for domain,group in matched.items()}
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        urls = sorted({POLICIES[k] for k in matched})
+        fetched.update(zip(urls,pool.map(getter,urls)))
+    for key, (group,name,url) in {**WATCH,**auto}.items():
         text, error = fetched[url]
         state = '待核：缺大陆开户和适用条款'
         if error or len(text.strip()) < 100:
@@ -200,7 +231,10 @@ def research(now, discovery, cache, follow):
     work, saved = [], {}
     for r in discovery['probes']:
         before = history.get(r['id'])
-        if (before and before["sha256"] and before["sha256"] == r["sha256"] and
+        # Re-check secondary pages when the listing or its terms change.
+        domain = r["id"].removeprefix("policy-")
+        changed = any(d["domain"]==domain and d["change"]!="same" for d in discovery["candidates"])
+        if (before and not changed and before["sha256"] and before["sha256"] == r["sha256"] and
                 datetime.fromisoformat(before["at"]) > now-timedelta(days=1) and not before["retry"]):
             r.update(research="reused", pages=before["pages"])
             saved[r["id"]] = before
@@ -224,7 +258,8 @@ def research(now, discovery, cache, follow):
         lead["researchIds"] = []
         for item in discovery["probes"]:
             host = urlsplit(item["url"]).hostname
-            if lead["domain"] and (host == lead["domain"] or host.endswith("."+lead["domain"])):
+            if (lead["domain"] and lead["domain"] != "github.com" and
+                    (host == lead["domain"] or host.endswith("."+lead["domain"]))):
                 lead["researchIds"].append(item["id"])
         lead["next"] = ("review" if lead["researchIds"] else "restricted" if "restriction" in lead["hints"]
                         else "checkTrial" if "trial" in lead["hints"] else "needOfficialSource")
