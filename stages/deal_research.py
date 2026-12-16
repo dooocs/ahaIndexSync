@@ -1,7 +1,7 @@
 """Research one completed observation window without changing the daily briefing."""
 from __future__ import annotations
 
-from stages import deal_queue
+from stages import deal_queue, deal_bundles
 from datetime import timedelta
 import json
 import re
@@ -37,6 +37,8 @@ def excerpt(text, anchors, limit=1400):
 
 
 def plan(row):
+    if deal_bundles.is_bundle(row):
+        return [deal_bundles.MEITUAN], [deal_bundles.NATIONAL]
     key = pack_slug(row)
     if row["sub_source_type"] == "deals_azure_student":
         return [AZURE_TERMS], [AZURE, AZURE_REGION]
@@ -103,6 +105,8 @@ def official_cash(row, sources, now):
 
 
 def make_proposal(row, pages, seed, now):
+    if deal_bundles.is_bundle(row):
+        return deal_bundles.bundle(row, pages, now)
     if seed:
         if seed["source"] == "Microsoft Azure" and not (
                 "100 美元" in pages.get(AZURE, "") and "学校电子邮件" in pages[AZURE]):
@@ -144,6 +148,11 @@ def summarize(row, pages, evidence):
             if conditions and supply:
                 sections.append(urlsplit(url).netloc + " " + conditions[0] + " " + supply[0])
                 continue
+        if url == deal_bundles.NATIONAL:
+            if deal_bundles.LABEL in text:
+                idx=text.index(deal_bundles.LABEL)
+                sections.append("兴业银行全国优惠活动 " + text[max(0,idx-14):idx+len(deal_bundles.LABEL)])
+            continue
         if url == PACK:
             # Match this card only. Never substitute navigation or another benefit.
             title = re.escape(row["title"])
@@ -233,7 +242,7 @@ def run(rows, now, evidence, analyst, getter=fetch, *, queue_path=None, active=(
                 log["reason"] = "深度复核未返回有效依据"
             continue
         log.update(points=vote["points"], assessment=vote["reason"], recommended=vote["recommend"])
-        if not proposal and vote["recommend"]:
+        if not proposal and vote["recommend"] and not deal_bundles.is_bundle(rows[i]):
             proposal = verified_claim(rows[i], sources[i], vote.get("claim"), now)
             if proposal:
                 proposals[i] = proposal

@@ -51,3 +51,20 @@ class QueueTests(unittest.TestCase):
 
     def test_unmapped_not_unavailable(self):
         self.assertEqual(schedule([dict(BANK, title="普通活动",url="https://example.org/")],{},5)[1][0]["queue"],"unmapped")
+
+
+class CouponTests(unittest.TestCase):
+    def test_bundle_requires_current_national_listing_and_specific_terms(self):
+        from stages.deal_bundles import bundle, NATIONAL, MEITUAN, LABEL, REQUIRED
+        row = dict(sub_source_type="deals_cib",url=MEITUAN)
+        text = LABEL + " 2026年11月15至2026年12月31日 " + " ".join(REQUIRED)
+        pages = {NATIONAL:"全国优惠活动 2026-11-15 "+LABEL, MEITUAN:text}
+        offer = bundle(row,pages,AT)
+        self.assertIn("每单限一张",offer["terms"])
+        self.assertIn("面额合计",offer["research"]["caution"])
+        self.assertFalse(bundle(row,{MEITUAN:text},AT))
+        self.assertFalse(bundle(row,pages,AT+timedelta(days=16)))
+        self.assertFalse(bundle(dict(row,sub_source_type="deals_mfzy"),pages,AT))
+        for altered in (text+"已暂停",text.replace("每单仅可用","每单不限"),
+                        text.replace("每日名额不设上限","限量"),text.replace("88元","80元")):
+            self.assertFalse(bundle(row,{**pages,MEITUAN:altered},AT))
