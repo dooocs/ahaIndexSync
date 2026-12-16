@@ -1,20 +1,21 @@
 """Research one completed observation window without changing the daily briefing."""
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import timedelta
 import json
 import re
 from urllib.parse import urlsplit
 
+from stages.deal_devices import DEVICE_REASON, device_offer
 from stages.deal_evidence import AZURE_REGION, AZURE_TERMS, CASH_HOSTS, app_id, issuer_terms
 from stages.deal_claims import verified_claim
 from stages.deal_publication import origin
-from stages.deal_proposals import admission, apple, family, jetbrains, live, psbc, standard
+from stages.deal_proposals import admission, jetbrains, live, psbc, standard
 from stages.deal_review import (CASH, OVERSEAS, TRIAL, UNAVAILABLE, Verdict,
                                 cn_scope, evaluate, review, window)
 from stages.deal_sources import (AZURE, DEV, FOLLOW_UP, LEADS, PACK, fetch, pack_slug,
-                                 shop, source_link)
+                                 source_link)
 
 MIN_SCORE = 65
 MAX_DEEP = 30
@@ -35,9 +36,7 @@ def excerpt(text, anchors, limit=1400):
 
 
 def plan(row):
-    key, group = pack_slug(row), family(row)
-    if group:
-        return [shop(group, True)], [shop(group, False)]
+    key = pack_slug(row)
     if row["sub_source_type"] == "deals_azure_student":
         return [AZURE_TERMS], [AZURE, AZURE_REGION]
     if key:
@@ -70,16 +69,10 @@ def references(rows, selected, scores, getter):
 
 
 def shortlist(rows, decisions, seeds, screens):
-    # Different URLs for different configurations of one Apple family do
-    # not consume separate research calls or fill the entire catalogue.
-    groups, picks = defaultdict(list), []
+    picks = []
     for i in sorted(screens.keys() | seeds.keys()):
         row = rows[i]
         if decisions[i]["status"] in ("不入选", "重复"):
-            continue
-        group = family(row)
-        if group:
-            groups[group].append(i)
             continue
         if pack_slug(row) == "microsoft" and any(rows[j]["sub_source_type"] == "deals_azure_student" for j in seeds):
             decisions[i].update(status="重复", reason="Azure 学生权益已使用微软直接来源复核")
@@ -87,9 +80,7 @@ def shortlist(rows, decisions, seeds, screens):
         if i in seeds or pack_slug(row) == "jetbrains" or any(k in row["title"] for k in FOLLOW_UP) or (
                 row["sub_source_type"] == "deals_psbc" and "肯德基" in row["title"]):
             picks.append(i)
-    for ids in groups.values():
-        ids.sort(key=lambda i: (rows[i]["title"] not in ("MacBook Air", "iPad Air"), -screens.get(i, [0])[0], i))
-        picks.append(ids[0])
+
     def rank(i):
         return (-screens.get(i, [0])[0], i)
     picks = sorted(set(picks), key=rank)[:MAX_DEEP]
@@ -98,13 +89,13 @@ def shortlist(rows, decisions, seeds, screens):
         if len(picks) >= MAX_DEEP:
             break
         source = rows[i]["sub_source_type"]
-        if i in picks or decisions[i]["status"] == "重复" or family(rows[i]) or screens[i][0] < 4 or used[source] >= 5:
+        if i in picks or decisions[i]["status"] in ("不入选", "重复") or screens[i][0] < 4 or used[source] >= 5:
             continue
         if not (source_link(rows[i]) or pack_slug(rows[i]) in DEV):
             continue
         picks.append(i)
         used[source] += 1
-    return picks, groups
+    return picks
 
 
 def official_cash(row, sources, now):
@@ -140,14 +131,12 @@ def official_cash(row, sources, now):
         return standard(offer)
 
 
-def make_proposal(row, pages, group_titles, seed, now):
+def make_proposal(row, pages, seed, now):
     if seed:
         if seed["source"] == "Microsoft Azure" and not (
                 "100 美元" in pages.get(AZURE, "") and "学校电子邮件" in pages[AZURE]):
             return None
         return standard(seed)
-    if family(row):
-        return apple(family(row), group_titles, pages)
     if pack_slug(row) == "jetbrains":
         return jetbrains(row, pages)
     regional = admission(row, pages, now)
@@ -186,9 +175,6 @@ def summarize(row, pages, evidence):
                 continue
         if url == PACK:
             pattern = re.escape(row["title"]) + r"\s+About"
-        elif "buy-" in url:
-            sections.append(urlsplit(url).path + " " + text[:850])
-            continue
         elif url == AZURE_REGION:
             pattern = "China is included"
         elif url == AZURE_TERMS:
@@ -231,16 +217,15 @@ def run(rows, now, evidence, analyst, getter=fetch):
     screens = analyst.batch(inputs)
     for i, v in screens.items():
         audit[i].update(priority=v[0], focus=v[1])
-    selected, groups = shortlist(rows, audit, seeds, screens)
+    selected = shortlist(rows, audit, seeds, screens)
     sources = references(rows, selected, screens, getter)
     proposals, docs = {}, {}
     for i in selected:
         row, pages = rows[i], sources[i]
         log = audit[i]
-        members = groups.get(family(row), [])
         log["references"] = list(pages)
         try:
-            candidate = make_proposal(row, pages, [rows[j]["title"] for j in members], seeds.get(i), now)
+            candidate = make_proposal(row, pages, seeds.get(i), now)
         except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
             log["reason"] = "官方条款格式异常"
             continue
@@ -249,7 +234,7 @@ def run(rows, now, evidence, analyst, getter=fetch):
             log["verifiedTitle"] = candidate["title"]
         doc = summarize(row, pages, evidence)
         if doc:
-            # The review unit may be one tier of a campaign or a whole family.
+            # The review unit may be one tier of a campaign.
             # Mixing the raw lead with this scope causes cross-tier errors.
             docs[i] = {"title": candidate["title"] if candidate else row["title"],
                        "lead": candidate["benefit"] if candidate else row["content"][:240],
@@ -274,6 +259,9 @@ def run(rows, now, evidence, analyst, getter=fetch):
         if not proposal:
             log["reason"] = "缺少可独立核对的大陆资格、权益或领取条款"
             continue
+        if device_offer(proposal):
+            log.update(status="不入选", reason=DEVICE_REASON)
+            continue
         score = sum(vote["points"])
         if not vote["recommend"] or score < MIN_SCORE or vote["points"][2] < 12:
             log.update(status="不入选", reason="领取门槛、可用性或实际增益未通过价值复核")
@@ -290,9 +278,6 @@ def run(rows, now, evidence, analyst, getter=fetch):
             continue
         log.update(status="入选", reason=proposal["benefit"])
         published[key] = proposal
-        for j in groups.get(family(rows[i]), []):
-            if i != j and rows[j]["title"] + " 普通价" in proposal["benefit"]:
-                audit[j].update(status="合并", reason=proposal["title"])
     stats = dict(candidates=len(rows), initial=len(inputs), screened=len(screens), selected=len(selected),
                  investigated=len(docs), scored=len(votes), proven=len(proposals), approved=len(published),
                  cacheHits=analyst.hits, calls=analyst.calls, failures=analyst.failures)

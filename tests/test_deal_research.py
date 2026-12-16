@@ -6,12 +6,12 @@ import unittest
 
 from stages.deal_claims import verified_claim
 from stages.deal_analyst import Analyst, valid_vote
-from stages.deal_proposals import admission, apple, jetbrains, psbc, live
+from stages.deal_proposals import admission, jetbrains, psbc, live
 from stages.deal_publication import combine, safe_item
 from stages.deal_research import run, official_cash
 from stages.deal_review import CN
-from stages.deal_sources import (FOLLOW_UP, PACK, JB_APPLY, JB_TERMS, allowed, apple_prices,
-                                 shop, source_link)
+from stages.deal_sources import FOLLOW_UP, PACK, JB_APPLY, JB_TERMS, allowed, source_link
+from stages.deal_devices import device_offer
 
 AT = datetime(2026, 12, 16, 4, tzinfo=CN)
 JB = {"title": "JetBrains", "content": "Student education license", "url": PACK+"#jetbrains",
@@ -54,14 +54,46 @@ class ResearchTests(unittest.TestCase):
         self.assertIsNone(jetbrains(dict(JB, url=PACK+"#other"), DATA))
         self.assertIn("商业", jetbrains(JB, DATA)["research"]["caution"])
 
-    def test_prices_must_be_current_unambiguous_and_lower(self):
-        self.assertEqual(apple_prices("iPad 深入探索 RMB 3799 起 iPad 深入探索 RMB 3999 起"), {})
-        pages = {shop("mac", False): "MacBook Air 深入探索 RMB 9999 起",
-                 shop("mac", True): "中国大陆 教育选购 高校学生 教职员工 MacBook Air 深入探索 RMB 9249 起"}
-        self.assertIsNone(apple("mac", ["iMac"], pages))
-        self.assertIn("¥9,249", apple("mac", ["MacBook Air"], pages)["benefit"])
-        pages[shop("mac", False)] = "MacBook Air 深入探索 RMB 9099 起"
-        self.assertIsNone(apple("mac", ["MacBook Air"], pages))
+    def test_mac_ipad_never_reach_the_analyst_even_with_a_cheaper_price(self):
+        base = "https://www.apple.com.cn/cn-edu/shop/buy-"
+        rows = [dict(JB, sub_source_type="deals_apple_edu", title=t, url=base+slug)
+                for t, slug in [("Mac 教育优惠", "mac"), ("教育商店", "ipad/"),
+                                ("返校季", "mac/macbook-air/macbookair_m5_2026"),
+                                ("教育折扣", "ipad/ipad-pro")]]
+        rows += [dict(BANK, title=t) for t in ("MacBook Pro 比京东低 500 元", "iMac", "Mac mini",
+                                                "iPad Air 国补", "苹果平板", "买 Mac 送键盘", "iPad Pro")]
+        rows.append(dict(BANK, deal={"benefit": "Ｍａｃ Studio 整机返现"}))
+        rows.append(dict(BANK, title="返校季福利", content="选购 iPad 即享返现"))
+        engine = Analyst(AT, call=fake_call)
+        offers, audit, stats = run(rows, AT, {}, engine, fake_get)
+        self.assertFalse(offers)
+        self.assertEqual(stats["initial"], 0)
+        self.assertEqual(stats["calls"], 0)
+        for entry in audit:
+            self.assertEqual(entry["status"], "不入选")
+            self.assertIn("整机", entry["reason"])
+
+    def test_device_rule_preserves_apps_accessories_and_unrelated_names(self):
+        for name in ("macOS", "iPadOS", "iPad mini 保护壳", "MacBook Air 扩展坞",
+                     "MAC Cosmetics", "Apple Pencil 适用于 iPad", "Apple Watch", "JetBrains"):
+            self.assertFalse(device_offer(dict(title=name)), name)
+        self.assertFalse(device_offer(dict(title="Studio Display",
+            url="https://www.apple.com.cn/cn-edu/shop/buy-mac/studio-display")))
+        self.assertFalse(device_offer(dict(title="工具 for iPad", sub_source_type="deals_ios_cn")))
+        self.assertFalse(device_offer(dict(title="iPad 绘图", category="限免应用")))
+
+    def test_device_cards_cannot_return_from_previous_catalogue(self):
+        offers, _, stats = run([JB], AT, {}, Analyst(AT, call=fake_call), fake_get)
+        old = [dict(offers[0], source="Apple 中国", category="教育优惠", title=name+" 教育优惠",
+                    url="https://www.apple.com.cn/cn-edu/shop/buy-"+name.lower(),
+                    evidenceUrl="https://www.apple.com.cn/shop/buy-"+name.lower(),
+                    origin=name) for name in ("Mac", "iPad")]
+        previous = dict(collectedAt=AT.isoformat(), offers=offers+old)
+        current = dict(collectedAt=AT.isoformat(), offers=[])
+        for o in old:
+            self.assertTrue(live(o, AT))
+            self.assertFalse(safe_item(o, AT))
+        self.assertEqual(combine(current, previous, [], stats, AT)["offers"], offers)
 
     def test_conditional_offer_separates_tiers_and_expires(self):
         offer = psbc(BANK, BODY, AT)

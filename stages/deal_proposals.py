@@ -6,8 +6,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from stages.deal_review import CN, CASH, CHANCE, approve, instant
-from stages.deal_sources import (AZURE, JB_APPLY, JB_TERMS,
-                                 source_link, apple_prices, shop, pack_slug)
+from stages.deal_sources import AZURE, JB_APPLY, JB_TERMS, source_link, pack_slug
 
 
 def guided(offer, why, steps, caution, alternative, hours):
@@ -50,36 +49,6 @@ def jetbrains(row, pages):
                        "收到确认邮件后绑定 JetBrains 账号，在 IDE 中登录激活。"],
                       "仅限教育用途，不能用来接商业项目或完成公司的工作。",
                       "只需基础编辑和调试时，可先用免费的 VS Code。", 168)
-
-
-def family(row):
-    url = source_link(row)
-    if row["sub_source_type"] == "deals_apple_edu":
-        for kind in ("ipad", "mac"):
-            if url.startswith(shop(kind, True) + "/"):
-                return kind
-    return ""
-
-
-def apple(kind, members, pages):
-    regular, student = shop(kind, False), shop(kind, True)
-    edu = pages.get(student, "")
-    if not all(s in edu for s in ("中国大陆", "高校学生", "教职员工", "教育选购")):
-        return
-    normal, reduced = apple_prices(pages.get(regular, "")), apple_prices(edu)
-    matches = [(m, normal[m], reduced[m]) for m in sorted(set(members) & normal.keys() & reduced.keys())
-               if 0 < reduced[m] < normal[m] and m.startswith("iPad") == (kind == "ipad")]
-    if not matches:
-        return
-    summary = "；".join(f"{model} 普通价 ¥{a:,} 起，教育价 ¥{b:,} 起" for model, a, b in matches)
-    name = "Mac" if kind == "mac" else "iPad"
-    offer = approve(f"{name} 教育优惠", summary, "中国大陆 · 符合条件的高校学生、教职员工等",
-                    "通过 Apple 教育商店核验资格后购买，适用机型以商店为准。",
-                    "Apple 中国", student, regular, None, "教育优惠")
-    return guided(offer, f"近期计划购买 {name} 时，可以先用教育商店的报价作比较。",
-                  ["进入教育商店，选择需要的机型并确认教育资格。", "对齐芯片、容量、屏幕等配置后比较普通商店与教育商店的结算价。"],
-                  "这里只比较同系列的起售价，不同配置的实际差价可能不同。",
-                  "也可对比授权渠道同期活动，按相同配置和保修条件比较。", 72)
 
 
 # Separate one low-friction payment discount from unrelated previous-month

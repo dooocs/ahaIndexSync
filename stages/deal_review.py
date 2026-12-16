@@ -6,6 +6,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from urllib.parse import urlsplit
 
+from stages.deal_devices import DEVICE_REASON, device_offer
 from stages.deal_evidence import AZURE_REGION, AZURE_TERMS, CASH_HOSTS, app_id, issuer_terms, meituan_terms
 
 CN = timezone(timedelta(hours=8))
@@ -82,6 +83,8 @@ def approve(title, benefit, eligibility, terms, source, url, evidence_url, ends,
 
 
 def review(row, now, evidence):
+    if device_offer(row):
+        reject(DEVICE_REASON)
     title = row["title"].strip()
     url = row["url"]
     link = urlsplit(url)

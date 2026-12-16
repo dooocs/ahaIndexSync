@@ -15,8 +15,6 @@ PACK = "https://education.github.com/pack"
 JB_APPLY = "https://sales.jetbrains.com/hc/zh-cn/articles/207154369-学生和教师授权申请方式"
 JB_TERMS = "https://sales.jetbrains.com/hc/zh-cn/articles/207241195-您们为学生和教师提供免费的教育授权许可证吗"
 JB_PRODUCT = "https://www.jetbrains.com.cn/academy/student-pack/"
-APPLE = "https://www.apple.com.cn"
-EDU = APPLE + "/cn-edu/store"
 AZURE = "https://azure.microsoft.com/zh-cn/free/students/"
 DEV = {
     "jetbrains": (JB_APPLY, JB_TERMS, JB_PRODUCT),
@@ -119,22 +117,6 @@ def fetch(urls):
     urls = sorted(set(filter(None, urls)))
     with ThreadPoolExecutor(max_workers=5) as pool:
         return dict(zip(urls, pool.map(read, urls)))
-
-
-def shop(kind, edu):
-    return APPLE + ("/cn-edu" if edu else "") + "/shop/buy-" + kind
-
-
-def apple_prices(text):
-    # Compare model families at their advertised starting prices, never
-    # describe the difference as a guaranteed same-configuration saving.
-    pairs = re.findall(r"(MacBook Air|MacBook Neo|Mac mini|Mac Studio|iMac|iPad(?: Air| Pro| mini)?)\s*"
-                       r"(?:深入探索\s*)?RMB\s*([\d,]{4,8})\s*起", text)
-    unique = {}
-    for name, raw in pairs:
-        if re.fullmatch(r"\d{4,6}|\d{1,3},\d{3}", raw):
-            unique.setdefault(name, set()).add(int(raw.replace(",", "")))
-    return {name: min(prices) for name, prices in unique.items() if len(prices) == 1}
 
 
 def pack_slug(row):
