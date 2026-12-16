@@ -1,8 +1,9 @@
+import gzip
 import json
 import unittest
 from datetime import datetime, timedelta
 from urllib.error import HTTPError
-from stages.free_resources import (Article, PLANS, CN, TTL, checked_url, compact,
+from stages.free_resources import (Article, decode, PLANS, CN, TTL, checked_url, compact,
                                    collect, merge, record)
 
 
@@ -12,6 +13,13 @@ class FreeResources(unittest.TestCase):
         self.docs = {d.url: compact("|".join(d.anchors)) for p in PLANS
                      for d in (p.terms, p.identity, p.access)}
         self.first, self.checks = collect(self.now, self.docs.__getitem__)
+
+    def test_compressed_documents(self):
+        body = "免费额度".encode()
+        self.assertEqual(decode(gzip.compress(body)), "免费额度")
+        self.assertEqual(decode(gzip.compress(body), "gzip"), "免费额度")
+        with self.assertRaises(ValueError):
+            decode(gzip.compress(b"0" * 4_000_001))
 
     def test_verified_groups(self):
         self.assertEqual(len(self.first["offers"]), len(PLANS))

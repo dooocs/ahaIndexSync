@@ -3,7 +3,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from html.parser import HTMLParser
+import gzip
+from io import BytesIO
 import json
+import zlib
 from pathlib import Path
 import re
 from time import sleep
@@ -62,10 +65,23 @@ class SameSite(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def decode(raw, encoding="", charset=None):
+    if encoding == "gzip" or raw.startswith(b"\x1f\x8b"):
+        with gzip.GzipFile(fileobj=BytesIO(raw)) as gz:
+            raw = gz.read(4_000_001)
+    elif encoding == "deflate":
+        raw = zlib.decompressobj().decompress(raw, 4_000_001)
+    elif encoding not in ("", "identity"):
+        raise ValueError("不支持的压缩格式")
+    if len(raw) > 4_000_000:
+        raise ValueError("文档超限")
+    return raw.decode("gb18030" if (charset or "").lower() in ("gbk", "gb2312", "gb18030") else "utf-8-sig")
+
+
 def fetch(url):
     checked_url(url)
     request = Request(url, headers={"User-Agent": "AmazingIndex/1.0 (+https://www.amazingindex.com/deals)",
-                                    "Accept-Language": "zh-CN,zh;q=0.9"})
+                                    "Accept-Encoding": "gzip, deflate", "Accept-Language": "zh-CN,zh;q=0.9"})
     with build_opener(SameSite()).open(request, timeout=15) as page:
         if page.status != 200 or page.headers.get_content_type() != "text/html":
             raise ValueError("非正常文档")
@@ -73,7 +89,8 @@ def fetch(url):
         if len(raw) > 4_000_000:
             raise ValueError("文档超限")
         parser = Article()
-        parser.feed(raw.decode("utf8"))
+        parser.feed(decode(raw, page.headers.get("Content-Encoding", "").lower(),
+                           page.headers.get_content_charset()))
         parser.close()
         text = compact("".join(parser.words))
         if not text or "访问过于频繁" in text or "请完成安全验证" in text:
@@ -90,7 +107,7 @@ def read(url, getter):
                 return "", "已撤下"
             error = "HTTP " + str(exc.code)
         except Exception as exc:
-            error = type(exc).__name__
+            error = type(exc).__name__ + (f" at {exc.start}" if isinstance(exc, UnicodeDecodeError) else "")
         if not attempt and getter is fetch:
             sleep(1)
     return "", error
@@ -118,7 +135,7 @@ def collect(now, getter=fetch, plans=PLANS):
                 (conflicts if error == "已撤下" else errors).append(label + ":" + error)
                 continue
             missing = [part for part in doc.anchors if compact(part) not in body]
-            negative = NEGATIVE.search(body) if label != "个人开户" else None
+            negative = NEGATIVE.search(body)
             if missing or negative:
                 conflicts.append(label + ":" + (negative[0] if negative else "缺少 " + "、".join(missing)))
                 continue
@@ -174,7 +191,9 @@ def main():
     result = merge(current, decisions, snapshot, datetime.now(CN))
     dump(folder/"catalog.json", result)
     print("Fresh:", len(current["offers"]), "public:", len(result["offers"]))
-    if not current["offers"]:
+    if not previous.exists() and {o["group"] for o in current["offers"]} != {"api", "host", "saas"}:
+        raise SystemExit("首次发布或 PR 验证需要覆盖三个分类")
+    if all(d["status"] == "unavailable" for d in decisions):
         raise SystemExit("无新核验结果，请检查来源与文档变更")
 
 
