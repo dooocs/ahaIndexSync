@@ -44,6 +44,20 @@ class FreeResources(unittest.TestCase):
             out = merge(current, checks, self.first, self.now)
             self.assertNotIn(p.id, [o["id"] for o in out["offers"]])
 
+    def test_negative_identity_beats_valid_pricing(self):
+        p = PLANS[0]
+        for reason in ("停止向中国大陆用户提供", "中国内地不可用", "仅支持企业实名"):
+            docs = {**self.docs, p.identity.url: self.docs[p.identity.url]+reason}
+            _, checks = collect(self.now, docs.get)
+            self.assertEqual(checks[0]["status"], "rejected")
+
+    def test_missing_proof_and_replay(self):
+        with self.assertRaises(ValueError):
+            merge(self.first, self.checks, self.first, self.now+timedelta(hours=2))
+        self.checks[0]["proofs"].pop()
+        with self.assertRaises(ValueError):
+            merge(self.first, self.checks, self.first, self.now)
+
     def test_independent_timeout_and_expiration(self):
         del self.docs[PLANS[0].terms.url]
         for offset in (timedelta(hours=4), TTL):

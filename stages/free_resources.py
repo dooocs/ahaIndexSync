@@ -23,6 +23,8 @@ SITES = {"help.aliyun.com", "cloud.tencent.com", "edgeone.cloud.tencent.com"}
 NEGATIVE = re.compile(
     r"(?:暂不支持|不支持|不面向|暂停|停止|已关闭)(?:向)?(?:中国)?(?:内地|大陆|个人用户|个人开发者)(?:地区|用户|开通|使用|注册|服务)|"
     r"(?:中国大陆|中国内地|个人用户|个人开发者)(?:地区|用户)?(?:暂不支持|无法|不可)(?:注册|申请|开通|使用)|"
+    r"(?:中国大陆|中国内地)(?:地区|用户)?(?:不在服务范围|不可用|暂不开放|暂不提供|不受支持)|"
+    r"(?:不再|暂停|停止)向(?:中国)?(?:内地|大陆)(?:地区|用户)?提供|仅支持企业实名|仅面向企业|"
     r"仅限(?:海外|境外|企业用户|企业账号)|(?:取消|停止提供|下线|不再提供)(?:每月|原有)?免费(?:额度|版|套餐)|"
     r"免费(?:版|额度|套餐)(?:已|即将)?(?:下线|取消|停止)|仅限新用户|仅限试用|强制自动续费|仅支持境外信用卡"
 )
@@ -161,6 +163,14 @@ def merge(current, decisions, previous, now):
     if len(states) != len(PLANS) or set(states) != {p.id for p in PLANS}:
         raise ValueError("核验范围不完整")
     fresh = [record(p, stamp) for p in PLANS if states[p.id] == "verified"]
+    for decision in decisions:
+        if decision["status"] not in {"verified", "rejected", "unavailable"}:
+            raise ValueError("未知决策")
+        if decision["status"] == "verified":
+            p = next(plan for plan in PLANS if plan.id == decision["id"])
+            expected = [(doc.url, list(doc.anchors)) for doc in (p.terms, p.access, p.identity)]
+            if [(d["url"], d["matched"]) for d in decision["proofs"]] != expected:
+                raise ValueError("核验依据不完整")
     if fresh != current["offers"]:
         raise ValueError("公开字段不一致")
     old = {o["id"]: o for o in previous["offers"]}
@@ -193,7 +203,7 @@ def main():
     print("Fresh:", len(current["offers"]), "public:", len(result["offers"]))
     if not previous.exists() and {o["group"] for o in current["offers"]} != {"api", "host", "saas"}:
         raise SystemExit("首次发布或 PR 验证需要覆盖三个分类")
-    if all(d["status"] == "unavailable" for d in decisions):
+    if not current["offers"] and all(d["status"] == "unavailable" for d in decisions):
         raise SystemExit("无新核验结果，请检查来源与文档变更")
 
 
