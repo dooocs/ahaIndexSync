@@ -5,6 +5,7 @@ import test from 'node:test'
 import worker from './worker.mjs'
 
 const day = Date.parse('2026-12-16T00:00Z')
+const feedSlot = day + (4 * 60 + 30) * 60000
 const trigger = (env, time) => worker.scheduled({ scheduledTime: time }, env)
 function fixture(t, live = true) {
   const db = new DatabaseSync(':memory:')
@@ -43,26 +44,26 @@ function fixture(t, live = true) {
 test('24 hours match every former schedule, including simultaneous and overnight runs', async t => {
   const { env, posts, db } = fixture(t)
   const hourly = Array.from({length: 24}, (_, i) => i)
-  const feed = hourly.filter(h => h < 18 || h >= 22)
+  const feed = [4, 13, 21]
   const times = {}
   const at = (file, hours, minutes) => {
     times[file] = hours.flatMap(h => minutes.map(m => h * 60 + m))
   }
   at('daily_sources.yml', [16], [40])
   at('deal_sources.yml', [23], [17])
-  at('feed_collect.yml', feed, [0])
-  at('fitness_photos.yml', [0], [17])
+  at('feed_collect.yml', feed, [30])
+  at('fitness_photos.yml', [21], [20])
   at('free-resources.yml', [1], [16])
   at('daily.yml', [18], [0])
   at('daily-lifecycle.yml', [10], [35])
   at('verify-daily-deals.yml', [0, 11], [27])
-  at('feed-deploy.yml', feed, [40])
+  at('feed-deploy.yml', feed, [50])
   at('google-login-keys.yml', hourly, [13, 43])
   at('https-expiry.yml', [3, 15], [47])
   at('people-avatars.yml', [21], [30])
   at('renew-https.yml', [2], [17])
   for (let minute = 0; minute < 1440; minute++) await trigger(env, day + minute * 60000)
-  assert.equal(posts.length, 100)
+  assert.equal(posts.length, 66)
   for (const [file, expected] of Object.entries(times)) {
     const runs = db.prepare("SELECT slot FROM dispatches WHERE file=? AND state='accepted' AND run_id IS NOT NULL ORDER BY slot").all(file)
     assert.deepEqual(runs.map(r => (r.slot - day / 1000) / 60), expected)
@@ -93,16 +94,19 @@ test('paused by default, one safe probe, no dispatch from before activation', as
 
 test('missed ticks recover once within the window, old slots expire', async t => {
   const { env, posts } = fixture(t)
-  await Promise.all([trigger(env, day + 5*60000), trigger(env, day + 6*60000)])
+  Date.now.mock.mockImplementation(() => feedSlot)
+  await Promise.all([trigger(env, feedSlot + 5*60000), trigger(env, feedSlot + 6*60000)])
   assert.deepEqual(posts.map(x => x.file), ['feed_collect.yml'])
-  Date.now.mock.mockImplementation(() => day + 30*60000)
-  await trigger(env, day + 13*60000)
+  Date.now.mock.mockImplementation(() => feedSlot + 30*60000)
+  await trigger(env, feedSlot + 13*60000)
   assert.equal(posts.length, 1)
 })
 
 test('network ambiguity is not replayed, concurrent tasks still run', async t => {
   const { env, posts, db } = fixture(t)
-  const time = day + 1000*60000
+  const time = day + (21 * 60 + 30) * 60000
+  Date.now.mock.mockImplementation(() => time)
+  db.exec('UPDATE enabled SET since=' + time / 1000)
   fetch.mock.mockImplementationOnce(async () => { throw Error('lost response') })
   await assert.rejects(trigger(env, time))
   await trigger(env, time)
@@ -112,12 +116,13 @@ test('network ambiguity is not replayed, concurrent tasks still run', async t =>
 
 test('rate limiting waits for Retry-After and accepts a legacy 204', async t => {
   const { env, db } = fixture(t)
+  Date.now.mock.mockImplementation(() => feedSlot)
   fetch.mock.mockImplementationOnce(async () => new Response(null, { status:429, headers:{'retry-after':'120'} }))
-  await assert.rejects(trigger(env, day))
-  await trigger(env, day + 60000)
+  await assert.rejects(trigger(env, feedSlot))
+  await trigger(env, feedSlot + 60000)
   assert.equal(fetch.mock.callCount(), 1)
   fetch.mock.mockImplementationOnce(async () => new Response(null, { status:204 }))
-  await trigger(env, day + 120000)
+  await trigger(env, feedSlot + 120000)
   const row = db.prepare('SELECT * FROM dispatches').get()
   assert.equal(row.state, 'accepted')
   assert.equal(row.attempts, 2)
@@ -125,17 +130,19 @@ test('rate limiting waits for Retry-After and accepts a legacy 204', async t => 
 
 test('each rejection is recorded, invalid authorization is never retried blindly', async t => {
   const { db, env } = fixture(t)
+  Date.now.mock.mockImplementation(() => feedSlot)
   fetch.mock.mockImplementation(async () => new Response(null,{status:401}))
-  await assert.rejects(trigger(env, day))
-  await trigger(env, day+60000)
+  await assert.rejects(trigger(env, feedSlot))
+  await trigger(env, feedSlot+60000)
   assert.equal(fetch.mock.callCount(), 1)
   assert.equal(db.prepare("SELECT status FROM dispatches WHERE state='rejected'").get().status, 401)
 })
 
 test('redirects do not forward the credential or register success', async t => {
   const { db, env } = fixture(t)
+  Date.now.mock.mockImplementation(() => feedSlot)
   fetch.mock.mockImplementation(async () => Response.redirect('https://example.org/'))
-  await assert.rejects(trigger(env, day))
+  await assert.rejects(trigger(env, feedSlot))
   assert.equal(fetch.mock.calls[0].arguments[1].redirect, 'manual')
   assert.equal(db.prepare('SELECT state FROM dispatches').get().state, 'rejected')
 })
