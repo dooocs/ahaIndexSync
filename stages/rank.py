@@ -80,6 +80,24 @@ def _attach_enrichment(row: dict, enrichment_map: dict[str, dict[str, dict]] | N
     if web:
         enrichment["related_articles"] = web.get("related_articles")
         enrichment["key_discussions"] = web.get("key_discussions")
+    v2ex = enrich.get("v2ex_digest")
+    if v2ex:
+        enrichment["v2ex_digest"] = {
+            "original_title": v2ex.get("original_title"),
+            "author": v2ex.get("author"),
+            "node": v2ex.get("node"),
+            "reply_count": v2ex.get("reply_count"),
+            "post_content": v2ex.get("post_content"),
+            "subtles": v2ex.get("subtles") or [],
+            "post_summary": v2ex.get("post_summary"),
+            "post_highlights": v2ex.get("post_highlights") or [],
+            "discussion_summary": v2ex.get("discussion_summary"),
+            "reply_highlights": v2ex.get("reply_highlights") or [],
+            "sentiment": v2ex.get("sentiment"),
+            "core_debate": v2ex.get("core_debate"),
+            "key_resources": v2ex.get("key_resources") or [],
+            "top_comments_raw": v2ex.get("top_comments_raw") or [],
+        }
     if enrichment:
         if not isinstance(row.get("extra"), dict):
             row["extra"] = {}
@@ -174,6 +192,16 @@ def _format_enrichment_hint(
             maturity = maturity[0] if maturity else None
         if isinstance(maturity, str) and maturity:
             lines.append(f"成熟度:{maturity}")
+
+    v2ex = enrich_by_type.get("v2ex_digest")
+    if v2ex:
+        v2ex_parts = []
+        if isinstance(v2ex.get("post_summary"), str) and v2ex["post_summary"]:
+            v2ex_parts.append(f"原帖要点：{v2ex['post_summary'][:120]}")
+        if isinstance(v2ex.get("core_debate"), str) and v2ex["core_debate"]:
+            v2ex_parts.append(f"讨论焦点：{v2ex['core_debate']}")
+        if v2ex_parts:
+            lines.append("V2EX 讨论:" + "；".join(v2ex_parts))
 
     return lines
 

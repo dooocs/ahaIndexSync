@@ -23,11 +23,13 @@ def _process_item(item: RawItem, content: ContentRecord, config: PipelineConfig,
             print("  ⚠️ process_main prompt 未配置")
             return False, item.title
 
+        is_v2ex = item.content_type == "v2ex_hot" or (item.source_name or "").strip().lower() == "v2ex"
+        body_limit = 3000 if is_v2ex else 800
         prompt = prompt_cfg.render(
             source_name=item.source_name,
             source_tag=item.extra.get("source_tag", ""),
             title=item.title,
-            body_text=item.body_text[:800] if item.body_text else "无",
+            body_text=item.body_text[:body_limit] if item.body_text else "无",
             raw_metrics=json.dumps(item.raw_metrics, ensure_ascii=False),
         )
 

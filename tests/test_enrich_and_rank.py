@@ -10,7 +10,7 @@ from stages.rank import _format_enrichment_hint, run_rank
 class EnrichAndRankTests(unittest.TestCase):
     def test_registry_keeps_only_active_enrichers(self):
         names = [cls.name for cls in list_enrichers()]
-        self.assertEqual(names, ["hn_comments", "github_ecosystem", "web_search"])
+        self.assertEqual(names, ["hn_comments", "v2ex_discussion", "github_ecosystem", "web_search"])
 
     def test_run_enrich_writes_item_enrichments_without_subject_tables(self):
         sb = MagicMock()
@@ -213,6 +213,113 @@ class EnrichAndRankTests(unittest.TestCase):
             self.assertEqual(item_enrichments_table(""), "item_enrichments")
             self.assertEqual(table_names()[0], "raw_items_test")
             self.assertEqual(item_enrichments_table(), "item_enrichments_test")
+
+    def test_v2ex_discussion_enricher_preloads_body_filters_noise_and_summarizes_with_llm(self):
+        from enrichers.v2ex_discussion import V2EXDiscussionEnricher
+        from pipeline.config_loader import PromptConfig
+
+        sb = MagicMock()
+        content_table = MagicMock()
+        content_table.select.return_value.in_.return_value.execute.return_value.data = [
+            {
+                "item_id": "v2ex-1",
+                "raw_body": "【原帖】开源了基于 Rust 和 GPUI 的 B 站桌面客户端，4K 播放仅占 282MB 内存。\n\n【附言 1】补充 macOS DMG 下载包。\n\n【热门讨论】\n@u1: 分母+1",
+            }
+        ]
+        sb.table.side_effect = lambda name: content_table if name == "items_content_test" else MagicMock()
+
+        prompt_cfg = PromptConfig(
+            name="enrich_v2ex_discussion",
+            stage="enrich",
+            template="{original_title}\n{processed_title}\n{node}\n{author}\n{reply_count}\n{post_content}\n{replies_text}",
+            model="deepseek-flash",
+            model_base_url="https://api.deepseek.com",
+            temperature=0.4,
+            max_retries=2,
+            request_interval=0.0,
+            version=1,
+        )
+        config = PipelineConfig(prompts={"enrich_v2ex_discussion": prompt_cfg})
+        item = {
+            "item_id": "v2ex-1",
+            "source_name": "V2EX",
+            "content_type": "v2ex_hot",
+            "original_url": "https://www.v2ex.com/t/1265458",
+            "raw_title": "用 Rust、GPUI 写了一个 B 站桌面客户端",
+            "processed_title": "Rust+GPUI 打造轻量 B 站客户端",
+            "author": "wenmou",
+            "raw_metrics": {"replies": 54, "clicks": 5861},
+            "extra": {
+                "node": "程序员",
+                "top_comments": [
+                    {"author": "spam1", "text": "分母+1", "thanked": 0},
+                    {"author": "spam2", "text": "参与一下", "thanked": 0},
+                    {"author": "dev1", "text": "4K 播放 CPU 只有 15%，比官方客户端省很多内存，建议试试 gpui-kit。", "thanked": 3},
+                ],
+            },
+        }
+
+        enricher = V2EXDiscussionEnricher(sb, config, api_key="test-key", table_suffix="_test")
+        self.assertTrue(enricher.applies_to(item))
+        enricher.preload([item], "2026-12-20")
+
+        fake_llm_resp = {
+            "post_summary": "楼主开源了基于 Rust 和 GPUI 的第三方 B 站桌面客户端，支持 4K 播放且仅占 282MB 内存，附言补充了 macOS 安装包。",
+            "post_highlights": ["Rust + GPUI 构建，4K 播放内存 282MB", "附言补充 macOS DMG 下载包"],
+            "discussion_summary": "评论区整体认可客户端的轻量化性能，并有开发者建议结合 gpui-kit 完善组件。",
+            "reply_highlights": [{"author": "@dev1", "point": "实测 4K CPU 占用仅 15%，推荐关注 gpui-kit。"}],
+            "sentiment": "positive",
+            "core_debate": "社区认可轻量化体验，关注移动端和生态完善。",
+            "key_resources": [
+                {"name": "GiliGili", "url": "https://github.com/demo/giligili", "note": "开源项目主页"},
+                {"name": "V2EX原帖", "url": "https://www.v2ex.com/t/1265458", "note": "应过滤站内链接"},
+            ],
+        }
+        with patch("enrichers.v2ex_discussion.call_llm", return_value=fake_llm_resp) as mock_llm:
+            result = enricher.run(item)
+
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.enrichment_type, "v2ex_digest")
+        prompt_sent = mock_llm.call_args.args[0]
+        self.assertIn("282MB 内存", prompt_sent)
+        self.assertIn("【附言 1】补充 macOS DMG 下载包。", prompt_sent)
+        self.assertNotIn("分母+1", prompt_sent)
+        self.assertEqual(result.data["post_content"], "开源了基于 Rust 和 GPUI 的 B 站桌面客户端，4K 播放仅占 282MB 内存。")
+        self.assertEqual(result.data["subtles"], ["补充 macOS DMG 下载包。"])
+        self.assertEqual(result.data["reply_highlights"][0]["author"], "dev1")
+        self.assertEqual(result.data["key_resources"][0]["url"], "https://github.com/demo/giligili")
+        self.assertEqual(result.data["key_resources"][1]["url"], "")
+
+    def test_rank_attaches_v2ex_digest_and_formats_hint(self):
+        from stages.rank import _attach_enrichment
+
+        hints = _format_enrichment_hint(
+            {
+                "v2ex_digest": {
+                    "post_summary": "楼主分享 64G Mac 本地部署 35B 模型经验",
+                    "core_debate": "讨论集中在内存带宽和电费权衡",
+                }
+            }
+        )
+        self.assertTrue(any(line.startswith("V2EX 讨论:") for line in hints))
+
+        row = {"processed_item_id": "v2ex-1", "extra": {}}
+        _attach_enrichment(
+            row,
+            {
+                "v2ex-1": {
+                    "v2ex_digest": {
+                        "original_title": "大家跑本地模型吗？",
+                        "post_summary": "原帖总结",
+                        "discussion_summary": "讨论总结",
+                        "reply_highlights": [{"author": "ahdw", "point": "M1 Max 实测 50-60t/s"}],
+                    }
+                }
+            },
+        )
+        self.assertEqual(row["extra"]["enrichment"]["v2ex_digest"]["post_summary"], "原帖总结")
+        self.assertEqual(row["extra"]["enrichment"]["v2ex_digest"]["reply_highlights"][0]["author"], "ahdw")
 
 
 if __name__ == "__main__":

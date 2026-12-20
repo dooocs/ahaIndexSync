@@ -28,6 +28,10 @@ DEFAULT_METRICS_CONFIG = {
         {"label": "▲ 热度", "key": "score", "format": "number"},
         {"label": "💬 评论", "key": "comments", "format": "number"},
     ],
+    "v2ex_hot": [
+        {"label": "💬 回复", "key": "replies", "format": "number"},
+        {"label": "🏷️ 节点", "key": "node", "format": "text"},
+    ],
 }
 
 

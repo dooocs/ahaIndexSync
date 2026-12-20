@@ -31,7 +31,8 @@ def get_enricher(name: str) -> type | None:
 
 
 def _load_all():
-    # 顺序即优先级：HN 评论 → GitHub 生态 → Web Search
+    # 顺序即优先级：HN 评论 → V2EX 原帖与讨论 → GitHub 生态 → Web Search
     import enrichers.hn_comments  # noqa: F401
+    import enrichers.v2ex_discussion  # noqa: F401
     import enrichers.github_ecosystem  # noqa: F401
     import enrichers.web_search  # noqa: F401
