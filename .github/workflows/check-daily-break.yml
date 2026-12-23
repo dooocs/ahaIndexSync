@@ -1,0 +1,55 @@
+name: Daily break database checks
+
+on:
+  pull_request:
+    paths: ['pipeline/daily_break.py', 'supabase/migrations/*daily_break*', 'tests/*daily_break*', 'tests/sql/daily_break.sql', '.github/workflows/check-daily-break.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  database:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 3s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: dooocs/octopus
+          ref: fe033eddc5aabc42a5b3d58c96c1e5242087ef25
+          path: upstream-octopus
+          persist-credentials: false
+      - name: Exercise weekly stock, seven-day planning, withdrawal and delivery receipts
+        shell: bash
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          create role anon;
+          create role authenticated;
+          create role service_role bypassrls;
+          create schema extensions;
+          create schema auth;
+          create function auth.uid() returns uuid language sql stable as
+            $$ select (nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub')::uuid $$;
+          grant usage on schema auth to authenticated;
+          SQL
+          for file in upstream-octopus/sql/002_create_octp_scraper_admin_tables.sql \
+                      upstream-octopus/sql/005_create_octp_snapshot_raw_items.sql \
+                      upstream-octopus/supabase/migrations/20261205104745_octopus_raw_observations.sql; do
+            psql -v ON_ERROR_STOP=1 -f "$file"
+          done
+          psql -v ON_ERROR_STOP=1 -c "alter table public.octp_scraper_configs add column archived_at timestamptz, add column collection_schedule text check (collection_schedule='daily');"
+          psql -v ON_ERROR_STOP=1 -f upstream-octopus/supabase/migrations/20261209112104_weekly_editorial_assets.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261209112204_daily_break_editions.sql
+          psql -v ON_ERROR_STOP=1 -f tests/sql/daily_break.sql
