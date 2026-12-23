@@ -6,13 +6,26 @@ Pipeline 启动时调用一次，整个运行周期使用同一份配置。
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable
-from supabase import Client
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from supabase import Client
 
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEFAULT_FAST_MODEL = "deepseek-flash"
+DEFAULT_REASONING_MODEL = "deepseek-reasoner"
+
+TRUSTED_LLM_BASE_URLS = (
+    "https://api.deepseek.com",
+    "https://api.openai.com",
+    "https://openrouter.ai/api",
+    "https://dashscope.aliyuncs.com/compatible-mode",
+    "https://generativelanguage.googleapis.com/v1beta/openai",
+)
 
 
 @dataclass

@@ -13,30 +13,34 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 
-from supabase import Client
+if TYPE_CHECKING:
+    from supabase import Client
 
 from pipeline.config_loader import PipelineConfig
 from infra.db import pages, table_names
 from infra.time_utils import today_str
+from stages.quality_gates import evaluate_content_hygiene, sanitize_candidate_url
 
 
 def _dedup_by_url(data: list[dict]) -> tuple[list[dict], list[dict]]:
     seen: dict[str, dict] = {}
     dupes = []
     for item in data:
-        url = item.get("original_url", "")
-        if not url:
+        cleaned = sanitize_candidate_url(item.get("original_url", ""))
+        if not cleaned:
             continue
-        if url in seen:
-            existing = seen[url]
+        item["original_url"] = cleaned
+        if cleaned in seen:
+            existing = seen[cleaned]
             if (item.get("aha_index", 0) or 0) > (existing.get("aha_index", 0) or 0):
                 dupes.append(existing)
-                seen[url] = item
+                seen[cleaned] = item
             else:
                 dupes.append(item)
         else:
-            seen[url] = item
+            seen[cleaned] = item
     return list(seen.values()), dupes
 
 
@@ -45,6 +49,8 @@ def run_coarse_filter(sb: Client, config: PipelineConfig, table_suffix: str = ""
     today = today_str()
 
     min_aha = float(config.get_param("coarse_filter_min_aha", 0.25))
+    max_age_days = int(config.get_param("coarse_filter_max_age_days", 7))
+    min_hn_stars = int(config.get_param("coarse_filter_min_hn_github_stars", 50))
 
     query = sb.table(processed_table).select("*").eq("snapshot_date", today).order("item_id")
     data = [row for row in pages(query) if input_ids is None or row["item_id"] in input_ids]
@@ -52,11 +58,28 @@ def run_coarse_filter(sb: Client, config: PipelineConfig, table_suffix: str = ""
     print(f"📋 今日 processed_items 共 {initial} 条")
 
     if not data:
-        return {"initial": 0, "dedup_removed": 0, "dead_links": 0, "low_aha": 0, "survived": 0, "items": []}
+        return {"initial": 0, "dedup_removed": 0, "hygiene_removed": 0, "dead_links": 0, "low_aha": 0, "survived": 0, "items": []}
 
     data, dupes = _dedup_by_url(data)
     if dupes:
         print(f"🔀 去重: 去除 {len(dupes)} 条，保留 {len(data)} 条")
+
+    hygiene_kept = []
+    hygiene_removed = 0
+    for item in data:
+        ok, _ = evaluate_content_hygiene(
+            item,
+            reference_date=today,
+            max_age_days=max_age_days,
+            min_hn_github_stars=min_hn_stars,
+        )
+        if ok:
+            hygiene_kept.append(item)
+        else:
+            hygiene_removed += 1
+    data = hygiene_kept
+    if hygiene_removed:
+        print(f"🧹 质量门禁过滤: 去除 {hygiene_removed} 条过期/低星/残缺链接，保留 {len(data)} 条")
 
     before_aha = len(data)
     data = [d for d in data if (d.get("aha_index") or 0) >= min_aha]
@@ -73,6 +96,7 @@ def run_coarse_filter(sb: Client, config: PipelineConfig, table_suffix: str = ""
     return {
         "initial": initial,
         "dedup_removed": len(dupes),
+        "hygiene_removed": hygiene_removed,
         "low_aha": low_aha,
         "dead_links": len(dead_links),
         "survived": len(data),

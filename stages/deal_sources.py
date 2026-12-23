@@ -7,7 +7,10 @@ from functools import lru_cache
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
-import requests
+try:
+    import requests
+except ImportError:  # pragma: no cover - allows offline unit/eval runs
+    requests = None  # type: ignore[assignment]
 
 from stages.deal_evidence import VisibleText, AZURE_TERMS, AZURE_REGION, CASH_HOSTS
 
