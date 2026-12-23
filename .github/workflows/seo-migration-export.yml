@@ -1,0 +1,95 @@
+name: Export GSC SEO migration audit (private repo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      top_n:
+        description: '按近 90 天 GSC 点击导出的文章数量上限'
+        type: string
+        default: '200'
+      target_repo:
+        description: '接收报告的私有 GitHub 仓库（必须是 private）'
+        type: string
+        default: 'dooocs/aha-seo-migration'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seo-migration-export
+  cancel-in-progress: false
+
+jobs:
+  export:
+    if: github.repository == 'dooocs/ahaIndexSync' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Run exporter unit tests
+        run: python -m unittest tests.test_seo_migration_export -v
+      - name: Verify target repo is private and writable by GH_PAT
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          TARGET_REPO: ${{ inputs.target_repo }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TARGET_REPO" =~ ^dooocs/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error title=seo-export-status::invalid target_repo format"
+            exit 1
+          fi
+          meta=$(gh api "repos/$TARGET_REPO" --jq '{private:.private, push:(.permissions.push // false)}' 2>&1) || {
+            echo "::error title=seo-export-status::GH_PAT cannot access $TARGET_REPO (add $TARGET_REPO to GH_PAT fine-grained repo access)"
+            exit 1
+          }
+          is_private=$(jq -er '.private' <<< "$meta")
+          can_push=$(jq -er '.push' <<< "$meta")
+          if [[ "$is_private" != "true" ]]; then
+            echo "::error title=seo-export-status::Refusing to export to non-private repository $TARGET_REPO"
+            exit 1
+          fi
+          if [[ "$can_push" != "true" ]]; then
+            echo "::error title=seo-export-status::GH_PAT lacks push permission on $TARGET_REPO"
+            exit 1
+          fi
+          echo "Verified private writable target repository."
+      - name: Install Python dependencies
+        run: pip install --quiet requests 'google-auth[requests]>=2,<3'
+      - name: Run read-only GSC/GA4/Supabase export
+        env:
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
+          GSC_OAUTH_JSON: ${{ secrets.GSC_OAUTH_JSON }}
+          GA4_OAUTH_JSON: ${{ secrets.GA4_OAUTH_JSON }}
+          GA4_PROPERTY_ID: ${{ vars.GA4_PROPERTY_ID }}
+          TOP_N: ${{ inputs.top_n }}
+        run: |
+          set -euo pipefail
+          python -m pipeline.seo_migration_export --out-dir _seo_export --top-n "$TOP_N"
+      - name: Push report exclusively to private repository
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          TARGET_REPO: ${{ inputs.target_repo }}
+        run: |
+          set -euo pipefail
+          end_date=$(python -c "import json; print(json.load(open('_seo_export/gsc-top-articles.json'))['date_ranges']['90d'][1])")
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git" _private_repo >/dev/null 2>&1
+          mkdir -p "_private_repo/reports/gsc-audit/${end_date}" "_private_repo/reports/gsc-audit/latest"
+          cp _seo_export/gsc-top-articles.json _seo_export/gsc-top-articles.csv _seo_export/summary.md "_private_repo/reports/gsc-audit/${end_date}/"
+          cp _seo_export/gsc-top-articles.json _seo_export/gsc-top-articles.csv _seo_export/summary.md "_private_repo/reports/gsc-audit/latest/"
+          git -C _private_repo config user.name "aha-seo-exporter[bot]"
+          git -C _private_repo config user.email "actions@users.noreply.github.com"
+          git -C _private_repo add "reports/gsc-audit/${end_date}" "reports/gsc-audit/latest"
+          if git -C _private_repo diff --cached --quiet; then
+            echo "::notice title=seo-export-status::{\"ok\":true,\"changed\":false,\"end_date\":\"${end_date}\",\"target\":\"${TARGET_REPO}\"}"
+          else
+            git -C _private_repo commit -m "chore(audit): export GSC/GA4 SEO migration report (${end_date})" >/dev/null
+            git -C _private_repo push origin HEAD:main >/dev/null 2>&1
+            echo "::notice title=seo-export-status::{\"ok\":true,\"changed\":true,\"end_date\":\"${end_date}\",\"target\":\"${TARGET_REPO}\"}"
+          fi
+          rm -rf _seo_export _private_repo
