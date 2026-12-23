@@ -7,7 +7,10 @@ from datetime import date
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
-import requests
+try:
+    import requests
+except ImportError:  # pragma: no cover - allows offline unit/eval runs
+    requests = None  # type: ignore[assignment]
 
 AZURE_TERMS = "https://azure.microsoft.com/en-us/pricing/offers/ms-azr-0170p/"
 AZURE_REGION = "https://learn.microsoft.com/en-us/answers/questions/2113393/i-cant-register-for-a-student-account-is-it-still"

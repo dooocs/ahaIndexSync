@@ -1,0 +1,40 @@
+name: CI Tests and Golden Evals
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Python dependencies
+        run: pip install --quiet -r requirements.txt
+
+      - name: Compile Python modules
+        run: python -m compileall -q infra pipeline stages enrichers tests main.py
+
+      - name: Run Golden Eval benchmark
+        run: python -m pipeline.eval_harness
+
+      - name: Run Python unit tests
+        run: python -m unittest discover tests
+
+      - name: Run Cloudflare scheduler unit tests
+        run: node --test cloudflare/scheduler/worker.test.mjs
