@@ -56,6 +56,12 @@ jobs:
           name: free-resources-review
           path: free-review/
           retention-days: 14
+      - name: Validate cross-repo consumer contract and drop circuit-breaker
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          args=(--kind free-resources --catalog free-review/catalog.json --providers providers.json)
+          if test -f free-previous.json; then args+=(--previous free-previous.json); fi
+          python -m stages.public_contract_guard "${args[@]}"
       - name: Publish verified offers and separate candidate records
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
