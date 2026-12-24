@@ -48,23 +48,27 @@ test('24 hours match active core verification and site maintenance schedules', a
   const at = (file, hours, minutes) => {
     times[file] = hours.flatMap(h => minutes.map(m => h * 60 + m))
   }
+  at('daily_sources.yml', [16], [40])
   at('deal_sources.yml', [23], [17])
   at('free-resources.yml', [1], [16])
   at('daily-lifecycle.yml', [10], [35])
+  at('track-radar.yml', [18], [15])
   at('verify-daily-deals.yml', [0, 11], [27])
   at('google-login-keys.yml', hourly, [13, 43])
   at('https-expiry.yml', [3, 15], [47])
   at('people-avatars.yml', [21], [30])
   at('renew-https.yml', [2], [17])
   for (let minute = 0; minute < 1440; minute++) await trigger(env, day + minute * 60000)
-  assert.equal(posts.length, 57)
+  assert.equal(posts.length, 59)
   for (const [file, expected] of Object.entries(times)) {
     const runs = db.prepare("SELECT slot FROM dispatches WHERE file=? AND state='accepted' AND run_id IS NOT NULL ORDER BY slot").all(file)
     assert.deepEqual(runs.map(r => (r.slot - day / 1000) / 60), expected)
   }
   const expectedInputs = {
+    'daily_sources.yml': { write: true },
     'deal_sources.yml': { write_supabase: true },
     'daily-lifecycle.yml': { scheduled: true },
+    'track-radar.yml': { scheduled: true, write_supabase: true },
     'verify-daily-deals.yml': { publish: true },
     'https-expiry.yml': { drill: false },
     'renew-https.yml': { mode: 'auto' },

@@ -24,8 +24,10 @@ from stages.deal_analyst import valid_vote
 from stages.deal_devices import device_offer
 from stages.public_contract_guard import validate_deals_catalog, validate_free_resources_catalog
 from stages.quality_gates import evaluate_content_hygiene, sanitize_candidate_url
+from stages.track_classifier import heuristic_classify_item, load_taxonomy, validate_classification
 
 DEFAULT_DATASET = Path(__file__).resolve().parents[1] / "tests" / "evals" / "golden_cases.jsonl"
+_TRACK_TAXONOMY = load_taxonomy()
 
 
 def load_golden_cases(path: Path = DEFAULT_DATASET, *, category: str | None = None) -> list[dict]:
@@ -106,6 +108,25 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
         if prefix and not reason.startswith(prefix):
             return False, f"expected reason starting with {prefix!r}, got {reason!r}"
         return True, f"valid={ok}, reason={reason}"
+
+    if cat == "track_classification":
+        mode = inp.get("mode", "heuristic")
+        if mode == "validate":
+            ok, reason, _ = validate_classification(inp["classification"], inp["item"], _TRACK_TAXONOMY)
+            if ok != exp["valid"]:
+                return False, f"expected valid={exp['valid']}, got {ok} (reason={reason})"
+            prefix = exp.get("reason_prefix")
+            if prefix and not reason.startswith(prefix):
+                return False, f"expected reason starting with {prefix!r}, got {reason!r}"
+            return True, f"valid={ok}, reason={reason}"
+        actual = heuristic_classify_item(inp["item"], _TRACK_TAXONOMY)
+        for field in ("is_product_or_idea", "in_taxonomy", "primary_track"):
+            if field in exp and actual.get(field) != exp[field]:
+                return False, f"expected {field}={exp[field]!r}, got {actual.get(field)!r} (reason={actual.get('reason')!r})"
+        return True, (
+            f"product={actual['is_product_or_idea']}, in_taxonomy={actual['in_taxonomy']}, "
+            f"primary={actual['primary_track']!r}"
+        )
 
     raise ValueError(f"Unknown eval category: {cat!r}")
 
