@@ -22,6 +22,7 @@ import sys
 
 from stages.deal_analyst import valid_vote
 from stages.deal_devices import device_offer
+from stages.public_contract_guard import validate_deals_catalog, validate_free_resources_catalog
 from stages.quality_gates import evaluate_content_hygiene, sanitize_candidate_url
 
 DEFAULT_DATASET = Path(__file__).resolve().parents[1] / "tests" / "evals" / "golden_cases.jsonl"
@@ -81,6 +82,30 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
         if actual != exp["valid"]:
             return False, f"expected valid={exp['valid']}, got {actual}"
         return True, f"valid={actual}"
+
+    if cat == "public_catalog_contract":
+        kind = inp["kind"]
+        if kind == "free-resources":
+            ok, reason = validate_free_resources_catalog(
+                inp["catalog"],
+                inp["providers"],
+                now=inp["now"],
+                previous_catalog=inp.get("previous_catalog"),
+            )
+        elif kind == "deals":
+            ok, reason = validate_deals_catalog(
+                inp["catalog"],
+                now=inp["now"],
+                previous_catalog=inp.get("previous_catalog"),
+            )
+        else:
+            raise ValueError(f"Unknown public_catalog_contract kind: {kind!r}")
+        if ok != exp["valid"]:
+            return False, f"expected valid={exp['valid']}, got {ok} (reason={reason})"
+        prefix = exp.get("reason_prefix")
+        if prefix and not reason.startswith(prefix):
+            return False, f"expected reason starting with {prefix!r}, got {reason!r}"
+        return True, f"valid={ok}, reason={reason}"
 
     raise ValueError(f"Unknown eval category: {cat!r}")
 

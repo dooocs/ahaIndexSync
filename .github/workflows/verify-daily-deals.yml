@@ -83,7 +83,9 @@ jobs:
           python -m pipeline.deal_catalog "${args[@]}"
       - name: Validate freshness, coverage, sources and public fields
         if: github.event_name != 'workflow_dispatch' || inputs.edition == ''
-        run: python -m stages.deal_publication
+        run: |
+          python -m stages.deal_publication
+          python -m stages.public_contract_guard --kind deals --catalog reviewed/catalog.json --previous previous.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
