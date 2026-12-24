@@ -1,0 +1,92 @@
+name: Research daily product shutdowns
+
+on:
+  push:
+    branches: [main]
+    paths: &shutdown_paths
+      - 'stages/shutdown_*.py'
+      - 'pipeline/shutdown_catalog.py'
+      - 'stages/public_contract_guard.py'
+      - 'tests/test_shutdown_*.py'
+      - '.github/workflows/verify-daily-shutdowns.yml'
+  pull_request:
+    paths: *shutdown_paths
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: '核验日期 (YYYY-MM-DD)，留空使用北京时间当天。'
+        type: string
+        required: false
+      no_llm:
+        description: '仅运行确定性结构化核验（不调用 LLM API）。'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standalone-shutdown-review-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q infra pipeline stages tests
+      - run: python -m pipeline.eval_harness
+      - run: python -m unittest tests.test_shutdown_research tests.test_public_contract_guard tests.test_golden_evals
+
+  review:
+    needs: validate
+    if: github.event_name != 'pull_request' && github.repository == 'dooocs/ahaIndexSync' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: .research-shutdowns
+          key: shutdowns-research-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: shutdowns-research-v1-
+      - name: Evaluate latest completed shutdowns collection
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          EDITION: ${{ inputs.edition }}
+          NO_LLM: ${{ inputs.no_llm }}
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          args=(--output reviewed-shutdowns --cache .research-shutdowns/cache.json)
+          if [[ -n "$EDITION" ]]; then args+=(--date "$EDITION"); fi
+          if [[ "$NO_LLM" == "true" ]]; then args+=(--no-llm); fi
+          python -m pipeline.shutdown_catalog "${args[@]}"
+      - name: Validate shutdown catalog contract
+        run: |
+          python -m stages.public_contract_guard --kind shutdowns --catalog reviewed-shutdowns/shutdowns.json
+      - name: Publish daily report to GitHub Step Summary
+        if: always() && hashFiles('reviewed-shutdowns/summary.md') != ''
+        run: cat reviewed-shutdowns/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shutdowns-review
+          path: reviewed-shutdowns/
+          if-no-files-found: warn
+          retention-days: 14

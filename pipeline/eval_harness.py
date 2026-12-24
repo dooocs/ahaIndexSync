@@ -22,8 +22,14 @@ import sys
 
 from stages.deal_analyst import valid_vote
 from stages.deal_devices import device_offer
-from stages.public_contract_guard import validate_deals_catalog, validate_free_resources_catalog
+from stages.public_contract_guard import (
+    validate_deals_catalog,
+    validate_free_resources_catalog,
+    validate_shutdowns_catalog,
+)
 from stages.quality_gates import evaluate_content_hygiene, sanitize_candidate_url
+from stages.shutdown_analyst import valid_shutdown_vote
+from stages.shutdown_rules import classify_shutdown_event, shutdown_noise_reason
 
 DEFAULT_DATASET = Path(__file__).resolve().parents[1] / "tests" / "evals" / "golden_cases.jsonl"
 
@@ -83,6 +89,34 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
             return False, f"expected valid={exp['valid']}, got {actual}"
         return True, f"valid={actual}"
 
+    if cat == "shutdown_hygiene":
+        if "title" in inp:
+            noise = shutdown_noise_reason(inp.get("title", ""), inp.get("content", ""))
+            passed = noise is None
+            if passed != exp["passed"]:
+                return False, f"expected passed={exp['passed']}, got {passed} (noise={noise})"
+            if exp.get("reason") is not None and noise != exp["reason"]:
+                return False, f"expected reason={exp['reason']!r}, got {noise!r}"
+            return True, f"passed={passed}, noise={noise}"
+        result = classify_shutdown_event(
+            inp["target_day"],
+            inp.get("effective_date"),
+            inp.get("announced_date"),
+        )
+        if result["eventType"] != exp["eventType"]:
+            return False, f"expected eventType={exp['eventType']!r}, got {result['eventType']!r}"
+        if "countdownDays" in exp and result["countdownDays"] != exp["countdownDays"]:
+            return False, f"expected countdownDays={exp['countdownDays']!r}, got {result['countdownDays']!r}"
+        if "sameDayAnnouncement" in exp and result["sameDayAnnouncement"] != exp["sameDayAnnouncement"]:
+            return False, f"expected sameDayAnnouncement={exp['sameDayAnnouncement']!r}, got {result['sameDayAnnouncement']!r}"
+        return True, f"eventType={result['eventType']}, countdown={result['countdownDays']}"
+
+    if cat == "shutdown_vote_verification":
+        actual = bool(valid_shutdown_vote(inp["vote"], inp["doc"]))
+        if actual != exp["valid"]:
+            return False, f"expected valid={exp['valid']}, got {actual}"
+        return True, f"valid={actual}"
+
     if cat == "public_catalog_contract":
         kind = inp["kind"]
         if kind == "free-resources":
@@ -97,6 +131,11 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
                 inp["catalog"],
                 now=inp["now"],
                 previous_catalog=inp.get("previous_catalog"),
+            )
+        elif kind == "shutdowns":
+            ok, reason = validate_shutdowns_catalog(
+                inp["catalog"],
+                now=inp["now"],
             )
         else:
             raise ValueError(f"Unknown public_catalog_contract kind: {kind!r}")
