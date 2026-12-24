@@ -138,3 +138,20 @@ test('redirects do not forward the credential or register success', async t => {
   assert.equal(fetch.mock.calls[0].arguments[1].redirect, 'manual')
   assert.equal(db.prepare('SELECT state FROM dispatches').get().state, 'rejected')
 })
+
+test('shutdowns schedules stay paused until enabled in D1, then dispatch on Beijing schedule', async t => {
+  const { db, env, posts } = fixture(t)
+  db.exec("INSERT INTO enabled VALUES ('shutdowns', 0)")
+  for (let minute = 0; minute < 1440; minute++) await trigger(env, day + minute * 60000)
+  assert.equal(posts.length, 60)
+  const collectRuns = db.prepare("SELECT slot FROM dispatches WHERE file='shutdown_sources.yml' AND state='accepted' ORDER BY slot").all()
+  const verifyRuns = db.prepare("SELECT slot FROM dispatches WHERE file='verify-daily-shutdowns.yml' AND state='accepted' ORDER BY slot").all()
+  assert.deepEqual(collectRuns.map(r => (r.slot - day / 1000) / 60), [23 * 60 + 37])
+  assert.deepEqual(verifyRuns.map(r => (r.slot - day / 1000) / 60), [47, 11 * 60 + 47])
+  const shutdownPosts = posts.filter(p => p.file.includes('shutdown'))
+  assert.deepEqual(shutdownPosts.map(p => ({ repo: p.repo, file: p.file, inputs: p.inputs })), [
+    { repo: 'ahaIndexSync', file: 'verify-daily-shutdowns.yml', inputs: {} },
+    { repo: 'ahaIndexSync', file: 'verify-daily-shutdowns.yml', inputs: {} },
+    { repo: 'octopus', file: 'shutdown_sources.yml', inputs: { write_supabase: true } },
+  ])
+})
