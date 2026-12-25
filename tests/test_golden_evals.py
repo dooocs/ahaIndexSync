@@ -7,7 +7,7 @@ class GoldenEvalTests(unittest.TestCase):
     def test_golden_eval_dataset_achieves_100_percent_pass_rate(self):
         self.assertTrue(DEFAULT_DATASET.is_file(), "Golden dataset jsonl must exist")
         summary = run_eval_suite(DEFAULT_DATASET)
-        self.assertGreaterEqual(summary["total"], 26)
+        self.assertGreaterEqual(summary["total"], 34)
         self.assertEqual(summary["failures"], [], f"Golden eval regressions: {summary['failures']}")
         self.assertEqual(summary["pass_rate"], 100.0)
         self.assertEqual(
@@ -18,6 +18,9 @@ class GoldenEvalTests(unittest.TestCase):
                 "deal_device",
                 "deal_vote_verification",
                 "public_catalog_contract",
+                "saas_topic_gate",
+                "saas_playbook_scoring",
+                "saas_report_contract",
             },
         )
 
