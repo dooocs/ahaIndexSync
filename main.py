@@ -19,7 +19,20 @@ def main():
     parser.add_argument("--suffix", default=os.getenv("TABLE_SUFFIX", ""), help="表后缀，如 _test")
     parser.add_argument("--date", default="", help="指定 snapshot_date（如 2026-05-03），用于回补历史数据")
     parser.add_argument("--check-input", action="store_true", help="只读核对指定日期的日报输入")
+    parser.add_argument("--topics", action="store_true", help="运行新版命题专题研判引擎（命题一：SaaS 化机会）")
+    parser.add_argument("--dry-run", action="store_true", help="命题模式下仅本地推演不写库")
     args = parser.parse_args()
+    if args.topics:
+        from pipeline.topic_daily import main as run_topic_cli
+
+        cli_args = ["--suffix", args.suffix]
+        if args.date:
+            cli_args.extend(["--date", args.date])
+        if args.dry_run or args.mode == "test":
+            if args.dry_run:
+                cli_args.append("--dry-run")
+        run_topic_cli(cli_args)
+        return
     if args.check_input:
         from pipeline.octopus_input import prepare_daily_input
         from pipeline.runner import get_supabase

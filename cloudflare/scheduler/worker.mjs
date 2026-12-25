@@ -1,8 +1,10 @@
 // UTC. Only these workflow files on main may receive the scheduler credential.
 const site = 'ahaIndex2', sync = 'ahaIndexSync', collect = 'octopus'
 const tasks = [
+  [collect, 'daily_sources.yml', [40], [16], { write: true }],
   [collect, 'deal_sources.yml', [17], [23], { write_supabase: true }],
   [sync, 'free-resources.yml', [16], [1]],
+  [sync, 'daily-topics.yml', [0], [18]],
   [sync, 'daily-lifecycle.yml', [35], [10], { scheduled: true }],
   [sync, 'verify-daily-deals.yml', [27], [0, 11], { publish: true }],
   [site, 'google-login-keys.yml', [13, 43], null],

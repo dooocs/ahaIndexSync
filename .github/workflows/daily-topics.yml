@@ -1,0 +1,91 @@
+name: Daily Topic Reports (SaaS Opportunities)
+
+on:
+  workflow_dispatch:
+    inputs:
+      override_date:
+        description: '指定业务日期 YYYY-MM-DD，留空使用北京时间当天'
+        required: false
+        default: ""
+      dry_run:
+        description: '仅试运行并上传 Markdown/JSON 产物，不写库不触发发布'
+        required: false
+        type: boolean
+        default: false
+      table_suffix:
+        description: '表后缀（生产留空，测试填 _test）'
+        required: false
+        default: ""
+
+concurrency:
+  group: daily-topic-reports-${{ inputs.table_suffix || 'prod' }}
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Golden Evals gate
+        run: python3 -m pipeline.eval_harness
+
+      - name: Run Proposition Engine (Topic 01 - SaaS Opportunities)
+        id: topics
+        env:
+          TZ: Asia/Shanghai
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GH_PAT || github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$SUPABASE_URL" == "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net" ]]
+          [[ -n "$SUPABASE_SERVICE_ROLE_KEY" ]]
+          [[ -n "$DEEPSEEK_API_KEY" ]]
+          args=(--output-dir topic_artifacts)
+          if [[ -n "${{ inputs.override_date }}" ]]; then
+            args+=(--date "${{ inputs.override_date }}")
+          fi
+          if [[ -n "${{ inputs.table_suffix }}" ]]; then
+            args+=(--suffix "${{ inputs.table_suffix }}")
+          fi
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          python3 -u -m pipeline.topic_daily "${args[@]}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: daily-topic-reports-${{ github.run_id }}
+          path: topic_artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Trigger ahaIndex2 site build
+        if: ${{ !inputs.dry_run && inputs.table_suffix == '' && steps.topics.outputs.publish_ready == 'true' }}
+        run: |
+          TARGET_OWNER="${GITHUB_REPOSITORY_OWNER:?GITHUB_REPOSITORY_OWNER is not set}"
+          RESPONSE_CODE=$(
+            curl -s -o /dev/null -w "%{http_code}" \
+              -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${{ secrets.GH_PAT }}" \
+              "https://api.github.com/repos/${TARGET_OWNER}/ahaIndex2/dispatches" \
+              -d '{"event_type":"pipeline-done"}'
+          )
+          if [ "$RESPONSE_CODE" != "204" ]; then
+            echo "Failed to trigger ${TARGET_OWNER}/ahaIndex2 dispatch (HTTP ${RESPONSE_CODE})"
+            exit 1
+          fi
