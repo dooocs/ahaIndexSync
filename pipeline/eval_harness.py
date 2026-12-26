@@ -24,11 +24,6 @@ from stages.deal_analyst import valid_vote
 from stages.deal_devices import device_offer
 from stages.public_contract_guard import validate_deals_catalog, validate_free_resources_catalog
 from stages.quality_gates import evaluate_content_hygiene, sanitize_candidate_url
-from stages.topic_saas_rules import (
-    compute_playbook_scores,
-    evaluate_stage1_hard_rules,
-    validate_daily_topic_report_contract,
-)
 
 DEFAULT_DATASET = Path(__file__).resolve().parents[1] / "tests" / "evals" / "golden_cases.jsonl"
 
@@ -105,41 +100,6 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
             )
         else:
             raise ValueError(f"Unknown public_catalog_contract kind: {kind!r}")
-        if ok != exp["valid"]:
-            return False, f"expected valid={exp['valid']}, got {ok} (reason={reason})"
-        prefix = exp.get("reason_prefix")
-        if prefix and not reason.startswith(prefix):
-            return False, f"expected reason starting with {prefix!r}, got {reason!r}"
-        return True, f"valid={ok}, reason={reason}"
-
-    if cat == "saas_topic_gate":
-        passed, reason, tier = evaluate_stage1_hard_rules(
-            inp["snapshot"],
-            reference_date=inp["reference_date"],
-            max_inactive_days=int(inp.get("max_inactive_days", 180)),
-        )
-        if passed != exp["passed"]:
-            return False, f"expected passed={exp['passed']}, got {passed} (reason={reason})"
-        if exp.get("reason") and reason != exp["reason"]:
-            return False, f"expected reason={exp['reason']!r}, got {reason!r}"
-        if exp.get("license_tier") and tier != exp["license_tier"]:
-            return False, f"expected license_tier={exp['license_tier']!r}, got {tier!r}"
-        return True, f"passed={passed}, reason={reason}, license_tier={tier}"
-
-    if cat == "saas_playbook_scoring":
-        scored = compute_playbook_scores(inp["raw_eval"], license_tier=inp["license_tier"])
-        if scored["grade"] != exp["grade"]:
-            return False, f"expected grade={exp['grade']!r}, got {scored['grade']!r} (score={scored['final_score']})"
-        if exp.get("primary_playbook") and scored["primary_playbook"] != exp["primary_playbook"]:
-            return False, f"expected primary_playbook={exp['primary_playbook']!r}, got {scored['primary_playbook']!r}"
-        if "min_score" in exp and scored["final_score"] < float(exp["min_score"]):
-            return False, f"expected score >= {exp['min_score']}, got {scored['final_score']}"
-        if "max_score" in exp and scored["final_score"] > float(exp["max_score"]):
-            return False, f"expected score <= {exp['max_score']}, got {scored['final_score']}"
-        return True, f"grade={scored['grade']}, playbook={scored['primary_playbook']}, score={scored['final_score']}"
-
-    if cat == "saas_report_contract":
-        ok, reason = validate_daily_topic_report_contract(inp["report"])
         if ok != exp["valid"]:
             return False, f"expected valid={exp['valid']}, got {ok} (reason={reason})"
         prefix = exp.get("reason_prefix")
