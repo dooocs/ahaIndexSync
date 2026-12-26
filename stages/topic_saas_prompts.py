@@ -8,9 +8,36 @@ with automatic L2 -> L1 fallback on transient timeouts/errors.
 from __future__ import annotations
 
 import json
+import re
 
 from infra.llm import call_llm_raw, resolve_tier_endpoint
 from stages.topic_saas_rules import PLAYBOOK_LABELS, compute_playbook_scores
+
+_META_PREFIX_RE = re.compile(
+    r"^(?:基于\s*(?:tavily\s*)?搜索结果(?:与现行公开生态)?|搜索结果显示|据搜索结果|检索结果显示|官网探测(?:结果)?(?:显示|仅见)?|探测页面显示)[，,：:\s]*",
+    re.IGNORECASE,
+)
+
+
+def clean_commercial_copy(text: object, *, max_chars: int = 0) -> str:
+    """Strip LLM search/probe process meta-chatter and enforce concise scannable copy budgets."""
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not cleaned:
+        return ""
+    cleaned = _META_PREFIX_RE.sub("", cleaned).strip()
+    if max_chars <= 0 or len(cleaned) <= max_chars:
+        return cleaned
+
+    window = cleaned[:max_chars]
+    for sep in ("。", "；", ";", "！"):
+        cut = window.rfind(sep)
+        if cut >= int(max_chars * 0.6):
+            return window[:cut].rstrip("，,；;：: ")
+    for sep in ("，", ","):
+        cut = window.rfind(sep)
+        if cut >= int(max_chars * 0.82):
+            return window[:cut].rstrip("，,；;：: ")
+    return window.rstrip("，,；;：:、 ") + "…"
 
 STAGE2_TRIAGE_SYSTEM_PROMPT = """你是一名资深开源商业化投资分析师。你的任务是对 GitHub 开源仓库做第一轮「SaaS 化形态快筛」。
 仅输出合法 JSON，严禁输出任何 JSON 以外的解释文字。
@@ -66,7 +93,11 @@ STAGE4_DEEP_SYSTEM_PROMPT = """你是一名顶级 SaaS 商业化架构师与独�
 
 底座排雷门槛：
 - engineering_maturity (1-5分)：源码完备可做二开底座（4-5分）；空壳 Demo 或架构耦合极难改多租户（1-2分）。
-- china_compliance_and_delivery (1-5分)：国内合规干净且支持 PLG 线上自助注册付费轻交付（4-5分）；若触碰国内强监管牌照红线（跨境代理/灰产爬虫/金融牌照/医疗诊断）或必须靠线下关系招投标+驻场定制的“伪 SaaS 真外包” -> 必须给 1-2 分！"""
+- china_compliance_and_delivery (1-5分)：国内合规干净且支持 PLG 线上自助注册付费轻交付（4-5分）；若触碰国内强监管牌照红线（跨境代理/灰产爬虫/金融牌照/医疗诊断）或必须靠线下关系招投标+驻场定制的“伪 SaaS 真外包” -> 必须给 1-2 分！
+
+前台文案铁律（结论先行 · 电报级精炼 · 零过程废话）：
+- 前台立项卡面向每天 3 秒扫读日报的创业者，所有展示字段必须直给最终商业判断，严禁写“搜索结果显示”“基于 tavily 搜索”“官网探测仅返回”“据搜索结果”等推理过程套话；
+- 严禁长破折号排比与“第一步/第二步/第三步/第四步”流水账凑字数，严格遵守 JSON 模板中每个字段的字数上限！"""
 
 STAGE4_DEEP_USER_TEMPLATE = """请对以下候选开源项目执行深度 SaaS 商业化立项研判：
 
@@ -92,16 +123,16 @@ STAGE4_DEEP_USER_TEMPLATE = """请对以下候选开源项目执行深度 SaaS �
 2. 中国大陆市场与大厂竞品搜索结果 (来源: {china_search_provider}):
 {china_search_text}
 
-请严格输出以下 JSON 结构（所有 score 字段必须是 1 到 5 的整数，先写 evidence/reason 再给分）：
+请严格输出以下 JSON 结构（所有 score 字段必须是 1 到 5 的整数，先写 evidence/reason 再给分；前台文案字段严格控制在字数上限内，直给结论）：
 {{
-  "one_line_commercial_pitch": "用一句话向买单客户而非程序员定义改造后的商业 SaaS 产品",
-  "domain_tags": ["1到2个精准中文赛道标签，用于跨日赛道趋势聚类"],
+  "one_line_commercial_pitch": "28字以内的商业产品短标题：直指『给谁 + 做什么托管/AI SaaS』，禁用破折号长句排比",
+  "domain_tags": ["1到2个精准中文赛道短标签（每项8字内），用于跨日赛道趋势聚类"],
   "external_facts_verified": {{
     "has_official_saas": false,
-    "official_pricing_anchor": "基于官网探测如实填写海外定价（如 'Pro $29/mo' 或 '未发现官方云服务'）",
+    "official_pricing_anchor": "26字以内直写海外商业化与定价事实（如 'Pro $14/席/月'、'Logfire托管按量计费' 或 '仅开源CLI，暂无官方云'），禁写探测过程",
     "china_giant_free_monopoly": false,
-    "china_market_status": "基于搜索结果客观描述中国大陆同类产品与大厂覆盖现状（若无搜索结果须注明基于现有公开生态判断）",
-    "compliance_risk_notes": "中国大陆上线公有云 SaaS 的备案、数据合规与牌照风险提示"
+    "china_market_status": "36字以内直写国内竞争与空缺结论（如 '国内仅云厂商IaaS组件，缺开箱即用MCP沙箱SaaS'），严禁写『搜索结果显示』",
+    "compliance_risk_notes": "45字以内点明境内备案、数据或协议核心约束"
   }},
   "base_gates": {{
     "engineering_maturity": {{ "reason": "代码完整度与多租户二开改造难度评估", "score": 4 }},
@@ -117,20 +148,20 @@ STAGE4_DEEP_USER_TEMPLATE = """请对以下候选开源项目执行深度 SaaS �
     "unit_economics": {{ "evidence": "计费指标设计、算力/Token 毛利安全性与 PLG 获客杠杆", "score": 4 }}
   }},
   "saas_mvp_blueprint": {{
-    "target_buyer_persona": "具体买单角色与团队画像",
-    "why_they_pay": "客户放弃免费开源代码而按月付费的决定性理由（1-2句话）",
+    "target_buyer_persona": "28字以内精准点名买单角色与团队规模（不写长括弧背景解释）",
+    "why_they_pay": "42字以内只写最痛的一刀：省去什么自建运维/门槛 + 换来什么合规/效率确定性",
     "must_build_cloud_features": [
-      "必建云端/本土化模块 1（如多租户账号与微信/支付宝/专票计费或企微飞书打通）",
-      "必建 AI 化操作或 MCP/API 增值模块 2",
-      "必建高可用托管或行业模板生态模块 3"
+      "38字以内『模块名：核心交付点』1（如 '本土计费与节点：多租户API配额 + 微信支付宝专票 + 国内20ms双线节点'）",
+      "38字以内『模块名：核心交付点』2（AI Copilot 或云端 MCP/API 核心增值层）",
+      "38字以内『模块名：核心交付点』3（可观测性/协作沉淀或本土生态模板闭环）"
     ],
-    "pricing_strategy": "具体收费梯度建议（订阅制 / AI Credits / API 用量）与防薅毛利控制",
-    "gtm_cold_start": "获取前 100 个付费种子客户的最低成本获客路径",
-    "fatal_risks_and_pitfalls": "开源协议约束、官方竞争或技术二开的最大避坑点"
+    "pricing_strategy": "55字以内：核心梯度报价锚点 + 1条关键防薅毛利防线",
+    "gtm_cold_start": "55字以内：拿下前100个付费种子客户最锋利的1-2个切口，禁写第一步第二步流水账",
+    "fatal_risks_and_pitfalls": "55字以内：最致命的1-2条协议/官方或大厂竞争/二开红线与应对"
   }},
   "watchlist_summary": {{
-    "highlight": "浓缩在 35 字以内的核心商业化亮点（供观察池表格展示）",
-    "blocker": "浓缩在 30 字以内的最主要卡点或风险（供观察池表格展示）"
+    "highlight": "浓缩在 32 字以内的核心商业化亮点（供观察池表格展示）",
+    "blocker": "浓缩在 28 字以内的最主要卡点或风险（供观察池表格展示）"
   }}
 }}"""
 
@@ -311,19 +342,38 @@ def run_stage4_deep_evaluation(
     ][:3]
 
     must_features = [
-        str(f).strip()
+        clean_commercial_copy(f, max_chars=52)
         for f in (blueprint.get("must_build_cloud_features") or [])
-        if str(f).strip()
-    ][:4]
+        if clean_commercial_copy(f)
+    ][:3]
     if not must_features:
         must_features = ["多租户账号与团队权限隔离 + 云端托管一键开通"]
 
-    pitch = str(raw_ai.get("one_line_commercial_pitch") or snapshot.get("description") or snapshot["repo_full_name"]).strip()
-    why_pay = str(blueprint.get("why_they_pay") or "省去复杂部署运维成本并获得开箱即用的云端协作与本土化支持。").strip()
-    pricing = str(blueprint.get("pricing_strategy") or "基础免费试用 + 团队席位或按量 Credits 阶梯订阅。").strip()
-    risks = str(blueprint.get("fatal_risks_and_pitfalls") or "需关注原项目迭代节奏与云端多租户隔离改造成本。").strip()
+    pitch = clean_commercial_copy(
+        raw_ai.get("one_line_commercial_pitch") or snapshot.get("description") or snapshot["repo_full_name"],
+        max_chars=38,
+    )
+    why_pay = clean_commercial_copy(
+        blueprint.get("why_they_pay") or "省去复杂部署运维成本，获得开箱即用的云端协作与本土化支持。",
+        max_chars=56,
+    )
+    pricing = clean_commercial_copy(
+        blueprint.get("pricing_strategy") or "基础免费试用 + 团队席位或按量 Credits 阶梯订阅。",
+        max_chars=75,
+    )
+    gtm = clean_commercial_copy(
+        blueprint.get("gtm_cold_start") or "围绕开源平替关键词与垂直社群切入首批种子客户。",
+        max_chars=75,
+    )
+    risks = clean_commercial_copy(
+        blueprint.get("fatal_risks_and_pitfalls") or "关注原项目迭代节奏与云端多租户隔离改造成本。",
+        max_chars=80,
+    )
     if license_tier == "RED_RESTRICTED" and "重写" not in risks and "代理" not in risks:
-        risks = f"【协议限制预警：{snapshot.get('license_spdx') or '非商用/未授权'}】禁止直接托管原代码售卖，仅可作为需求参考独立重写或洽谈官方授权。{risks}"
+        risks = clean_commercial_copy(
+            f"【协议限制：{snapshot.get('license_spdx') or '非商用'}】禁直接托管售卖，仅可独立重写或谈官方授权。{risks}",
+            max_chars=96,
+        )
 
     return {
         "repo_key": snapshot["repo_key"],
@@ -348,21 +398,27 @@ def run_stage4_deep_evaluation(
         "one_line_commercial_pitch": pitch,
         "external_facts_verified": {
             "has_official_saas": bool(facts.get("has_official_saas")),
-            "official_pricing_anchor": str(facts.get("official_pricing_anchor") or "未发现官方云服务"),
+            "official_pricing_anchor": clean_commercial_copy(
+                facts.get("official_pricing_anchor") or "暂无官方付费云",
+                max_chars=38,
+            ),
             "pricing_probe_url": official_probe.get("pricing_url") or official_probe.get("probed_url") or "",
             "china_giant_free_monopoly": bool(facts.get("china_giant_free_monopoly")),
-            "china_market_status": str(facts.get("china_market_status") or ""),
-            "compliance_risk_notes": str(facts.get("compliance_risk_notes") or ""),
+            "china_market_status": clean_commercial_copy(facts.get("china_market_status") or "", max_chars=48),
+            "compliance_risk_notes": clean_commercial_copy(facts.get("compliance_risk_notes") or "", max_chars=60),
         },
         "base_gates": raw_ai.get("base_gates") or {},
         "dimension_scores": raw_ai.get("dimension_scores") or {},
-        "target_buyer_persona": str(blueprint.get("target_buyer_persona") or "业务团队与中小企业"),
+        "target_buyer_persona": clean_commercial_copy(
+            blueprint.get("target_buyer_persona") or "业务团队与中小企业技术负责人",
+            max_chars=38,
+        ),
         "why_they_pay": why_pay,
         "must_build_cloud_features": must_features,
         "pricing_strategy": pricing,
-        "gtm_cold_start": str(blueprint.get("gtm_cold_start") or "围绕开源平替关键词与垂直社群切入种子用户。"),
+        "gtm_cold_start": gtm,
         "fatal_risks_and_pitfalls": risks,
-        "watchlist_highlight": str(watch.get("highlight") or pitch)[:80],
-        "watchlist_blocker": str(watch.get("blocker") or risks)[:70],
+        "watchlist_highlight": clean_commercial_copy(watch.get("highlight") or pitch, max_chars=42),
+        "watchlist_blocker": clean_commercial_copy(watch.get("blocker") or risks, max_chars=38),
         "evaluated_by_model": used_model,
     }

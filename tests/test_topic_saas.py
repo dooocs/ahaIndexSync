@@ -13,6 +13,7 @@ from stages.topic_saas_intel import (
     extract_visible_html_text,
     is_safe_public_https_url,
 )
+from stages.topic_saas_prompts import clean_commercial_copy
 from stages.topic_saas_rules import (
     classify_license_tier,
     compute_playbook_scores,
@@ -114,6 +115,13 @@ class TopicSaasRulesTest(unittest.TestCase):
         self.assertIn("https://forms.example.com/pricing", links)
         snippet = extract_pricing_snippets(text)
         self.assertIn("$29/mo", snippet)
+
+    def test_clean_commercial_copy_strips_meta_prefixes_and_clamps_cleanly(self):
+        raw = "基于 tavily 搜索结果：国内仅阿里云 FC 沙箱属 IaaS 组件，缺开箱即用 MCP 沙箱 SaaS；社区仍以本地 Docker 拼装为主。"
+        cleaned = clean_commercial_copy(raw, max_chars=42)
+        self.assertFalse(cleaned.startswith("基于"))
+        self.assertLessEqual(len(cleaned), 42)
+        self.assertEqual(cleaned, "国内仅阿里云 FC 沙箱属 IaaS 组件，缺开箱即用 MCP 沙箱 SaaS")
 
     def test_rolling_cluster_detection_requires_three_repos(self):
         rows = [
