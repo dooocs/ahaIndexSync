@@ -22,6 +22,9 @@ import sys
 
 from stages.deal_analyst import valid_vote
 from stages.deal_devices import device_offer
+from stages.free_discovery import extract as extract_free_signals, is_domestic_provider_url
+from stages.free_plans import Evidence, Plan
+from stages.free_resources import CN as FREE_CN, collect as collect_free_resources, compact as compact_free_doc
 from stages.public_contract_guard import validate_deals_catalog, validate_free_resources_catalog
 from stages.quality_gates import evaluate_content_hygiene, sanitize_candidate_url
 
@@ -106,6 +109,36 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
         if prefix and not reason.startswith(prefix):
             return False, f"expected reason starting with {prefix!r}, got {reason!r}"
         return True, f"valid={ok}, reason={reason}"
+
+    if cat == "free_eligibility_judgment":
+        from datetime import datetime
+        url = inp["url"]
+        text = inp["doc_text"]
+        domestic = is_domestic_provider_url(url)
+        hints = extract_free_signals(text)
+        required = {"mainland", "account", "quota", "recurring"} if domestic else {"account", "quota", "recurring"}
+        missing = sorted(required - set(hints))
+        plan = Plan(
+            inp.get("id", "eval-plan"), "api", inp.get("name", "Eval"), "邮件发送", "300", "封 / 天", "按天",
+            inp.get("limit", "部分邮件可能被判为垃圾邮件"), "免绑卡", "达上限停发", "wait", "全球接入",
+            ("注册账号",), "注意投递限制",
+            Evidence(url, tuple(inp["anchors"])),
+            Evidence(url, tuple(inp["anchors"])),
+            Evidence(url, tuple(inp["anchors"])),
+        )
+        _, decisions = collect_free_resources(
+            datetime(2026, 12, 27, 9, 0, tzinfo=FREE_CN),
+            {url: compact_free_doc(text)}.__getitem__,
+            (plan,),
+        )
+        status = decisions[0]["status"]
+        if status != exp["status"]:
+            return False, f"expected status={exp['status']!r}, got {status!r} ({decisions[0]['reasons']})"
+        if "missing" in exp and missing != exp["missing"]:
+            return False, f"expected missing={exp['missing']}, got {missing} (hints={sorted(hints)})"
+        if "has_payment_trap" in exp and ("payment" in hints) != exp["has_payment_trap"]:
+            return False, f"expected has_payment_trap={exp['has_payment_trap']}, got {'payment' in hints}"
+        return True, f"status={status}, domestic={domestic}, missing={missing}"
 
     raise ValueError(f"Unknown eval category: {cat!r}")
 

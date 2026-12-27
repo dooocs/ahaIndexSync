@@ -18,6 +18,7 @@ class GoldenEvalTests(unittest.TestCase):
                 "deal_device",
                 "deal_vote_verification",
                 "public_catalog_contract",
+                "free_eligibility_judgment",
             },
         )
 

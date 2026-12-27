@@ -30,7 +30,13 @@ NEGATIVE = re.compile(
     r"(?:中国大陆|中国内地)(?:地区|用户)?(?:不在服务范围|不可用|暂不开放|暂不提供|不受支持)|"
     r"(?:不再|暂停|停止)向(?:中国)?(?:内地|大陆)(?:地区|用户)?提供|仅支持企业实名|仅面向企业|"
     r"不再支持新用户|停止发放新的免费资源包|新用户无法开通|仅限(?:海外|境外|企业用户|企业账号)|(?:取消|停止提供|下线|不再提供)(?:每月|原有)?免费(?:额度|版|套餐)|"
-    r"免费(?:版|额度|套餐)(?:已|即将)?(?:下线|取消|停止)|仅限新用户|仅限试用|强制自动续费|仅支持境外信用卡"
+    r"免费(?:版|额度|套餐)(?:已|即将)?(?:下线|取消|停止)|仅限新用户|仅限试用|强制自动续费|仅支持境外信用卡|"
+    r"not\s*(?:available|supported|offered)\s*in\s*(?:mainland\s*)?china|"
+    r"exclud(?:es?|ing)\s*(?:mainland\s*)?china|outside\s*(?:of\s*)?(?:mainland\s*)?china|"
+    r"(?:us|eu|uk|eea)\s*residents?\s*only|us[.-]?only|"
+    r"work\s*email\s*(?:only|required)|business\s*email\s*required|enterprise\s*customers?\s*only|"
+    r"free\s*trial\s*only|auto-?renews?\s*automatically",
+    re.I,
 )
 
 
@@ -127,6 +133,8 @@ def read(url, getter):
         except HTTPError as exc:
             if exc.code in (404, 410):
                 return "", "已撤下"
+            if exc.code == 403:
+                return "", "HTTP 403 (反爬或访问受限)"
             error = "HTTP " + str(exc.code)
         except Exception as exc:
             error = type(exc).__name__ + (f" at {exc.start}" if isinstance(exc, UnicodeDecodeError) else "")

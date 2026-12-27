@@ -106,6 +106,8 @@ hw = Evidence(HW+"account_faq/faq_rna_0012.html", ("个人认证", "中国大陆
 QW = "https://dev.qweather.com/docs/"
 BD = "https://fanyi-api.baidu.com/"
 DM = ALI+"document-mind/"
+BR = "https://www.brevo.com/"
+BRD = "https://developers.brevo.com/"
 PLANS += (
     Plan("qw-weather", "api", "和风天气", "天气预报", "5 万", "次 / 月", "按月",
          "天气与基础服务共享", "个人开发者账号", "按量计费", "pay", "支持中国大陆用户",
@@ -156,4 +158,12 @@ PLANS += (
          "仅用于告警。云产品、应用性能、前端性能和云拨测共用。每月 1 日补充至 1,000 条，额外短信需单独购买，监控对象可能另外计费。",
          Evidence(TC+"document/product/248/50131", ("每用户每月为1000条免费配额", "自费购买短信额度", "免费配额每月1号补充至1000条", "云产品监控、应用性能监控、前端性能监控、云拨测短信配额累计计数")),
          Evidence(TC+"document/product/248/30345", ("广州", "monitor.ap-guangzhou.tencentcloudapi.com")), tc),
+    Plan("brevo-email", "api", "Brevo", "邮件发送", "300", "封 / 天", "按天",
+         "部分邮件可能被判为垃圾邮件", "免绑卡 · 配自有域名", "达上限停发", "wait", "全球 SMTP 与 API 接入点",
+         ("使用邮箱与中国手机号注册免费账号（免绑信用卡），首次发信若遇沙盒提示可联系客服激活事务邮件。",
+          "绑定自有域名并配齐 SPF、DKIM 与 DMARC 记录后调用 API 或 SMTP 发信，降低进垃圾箱概率。"),
+         "每日 300 封（营销与事务共用，当日不结转），邮件底部带 Sent with Brevo 水印。共用海外免费发信 IP，发往国内邮箱时部分邮件可能被判为垃圾邮件。",
+         Evidence(BR+"free-smtp-server/", ("forever free plan", "300 emails a day", "no credit card needed", "paid plans start at $9/month")),
+         Evidence(BRD+"docs/getting-started", ("https://api.brevo.com/v3/account", "Configure SMTP relay", "Node.js, Python, and PHP")),
+         Evidence(BR+"legal/termsofuse/", ("User account creation", "Free plan", "Starter plan"))),
 )
