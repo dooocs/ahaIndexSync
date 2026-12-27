@@ -2,7 +2,7 @@
   "ms": [
     "api",
     "魔搭 ModelScope",
-    "https://modelscope.cn/posts/1409"
+    "https://www.modelscope.cn/docs/model-service/API-Inference/limits.md"
   ],
   "cf": [
     "api",
@@ -17,7 +17,7 @@
   "voice": [
     "api",
     "Groq Whisper",
-    "https://console.groq.com/docs/rate-limits"
+    "https://console.groq.com/docs/speech-to-text"
   ],
   "tav": [
     "api",

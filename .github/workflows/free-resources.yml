@@ -5,7 +5,9 @@ on:
     paths: &resources
       - 'stages/free_*.py'
       - 'stages/free_leads.json'
+      - 'stages/agents/**'
       - 'tests/test_free_*.py'
+      - 'tests/test_*_agent.py'
       - '.github/workflows/free-resources.yml'
   pull_request:
     paths: *resources

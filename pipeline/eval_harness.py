@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 import sys
 
+from stages.agents import classify_demand_route, get_specialist_agent
 from stages.deal_analyst import valid_vote
 from stages.deal_devices import device_offer
 from stages.free_discovery import extract as extract_free_signals, is_domestic_provider_url
@@ -139,6 +140,31 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
         if "has_payment_trap" in exp and ("payment" in hints) != exp["has_payment_trap"]:
             return False, f"expected has_payment_trap={exp['has_payment_trap']}, got {'payment' in hints}"
         return True, f"status={status}, domestic={domestic}, missing={missing}"
+
+    if cat == "llm_api_agent_verification":
+        from datetime import datetime
+        route = classify_demand_route(inp["candidate"])
+        if tuple(exp["route"]) != route:
+            return False, f"expected route={tuple(exp['route'])}, got {route}"
+        agent = get_specialist_agent(*route)
+        if agent is None or agent.agent_id != exp["agent_id"]:
+            return False, f"expected agent_id={exp['agent_id']}, got {getattr(agent, 'agent_id', None)}"
+        envelope = agent.evaluate(
+            inp["payload"],
+            inp["docs"],
+            datetime(2026, 12, 27, 19, 30, tzinfo=FREE_CN),
+        )
+        if envelope.barrel_level != exp["barrel_level"]:
+            return False, f"expected barrel_level={exp['barrel_level']!r}, got {envelope.barrel_level!r} ({envelope.metering})"
+        if envelope.barrel_level != "rejected":
+            flash_calls = envelope.metering["flash_quota"]["free_calls"]
+            pro_calls = envelope.metering["pro_quota"]["free_calls"]
+            if flash_calls != exp["flash_calls"] or pro_calls != exp["pro_calls"]:
+                return False, f"expected flash={exp['flash_calls']}/pro={exp['pro_calls']}, got flash={flash_calls}/pro={pro_calls}"
+            for req_tag in exp.get("required_tags", ()):
+                if req_tag not in envelope.constraints["headline_tags"]:
+                    return False, f"missing required constraint tag {req_tag!r} in {envelope.constraints['headline_tags']}"
+        return True, f"route={route}, level={envelope.barrel_level}"
 
     raise ValueError(f"Unknown eval category: {cat!r}")
 
