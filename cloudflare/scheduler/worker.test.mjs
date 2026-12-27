@@ -48,8 +48,10 @@ test('24 hours match active core verification and site maintenance schedules', a
   const at = (file, hours, minutes) => {
     times[file] = hours.flatMap(h => minutes.map(m => h * 60 + m))
   }
+  at('daily_sources.yml', [16], [40])
   at('deal_sources.yml', [23], [17])
   at('free-resources.yml', [1], [16])
+  at('daily.yml', [18], [0])
   at('daily-lifecycle.yml', [10], [35])
   at('verify-daily-deals.yml', [0, 11], [27])
   at('google-login-keys.yml', hourly, [13, 43])
@@ -57,13 +59,15 @@ test('24 hours match active core verification and site maintenance schedules', a
   at('people-avatars.yml', [21], [30])
   at('renew-https.yml', [2], [17])
   for (let minute = 0; minute < 1440; minute++) await trigger(env, day + minute * 60000)
-  assert.equal(posts.length, 57)
+  assert.equal(posts.length, 59)
   for (const [file, expected] of Object.entries(times)) {
     const runs = db.prepare("SELECT slot FROM dispatches WHERE file=? AND state='accepted' AND run_id IS NOT NULL ORDER BY slot").all(file)
     assert.deepEqual(runs.map(r => (r.slot - day / 1000) / 60), expected)
   }
   const expectedInputs = {
+    'daily_sources.yml': { write: true },
     'deal_sources.yml': { write_supabase: true },
+    'daily.yml': { scheduled: true },
     'daily-lifecycle.yml': { scheduled: true },
     'verify-daily-deals.yml': { publish: true },
     'https-expiry.yml': { drill: false },
@@ -143,7 +147,7 @@ test('shutdowns schedules stay paused until enabled in D1, then dispatch on Beij
   const { db, env, posts } = fixture(t)
   db.exec("INSERT INTO enabled VALUES ('shutdowns', 0)")
   for (let minute = 0; minute < 1440; minute++) await trigger(env, day + minute * 60000)
-  assert.equal(posts.length, 60)
+  assert.equal(posts.length, 62)
   const collectRuns = db.prepare("SELECT slot FROM dispatches WHERE file='shutdown_sources.yml' AND state='accepted' ORDER BY slot").all()
   const verifyRuns = db.prepare("SELECT slot FROM dispatches WHERE file='verify-daily-shutdowns.yml' AND state='accepted' ORDER BY slot").all()
   assert.deepEqual(collectRuns.map(r => (r.slot - day / 1000) / 60), [23 * 60 + 37])

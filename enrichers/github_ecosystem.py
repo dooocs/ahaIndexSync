@@ -70,6 +70,10 @@ class GithubEcosystemEnricher(BaseEnricher):
             return None
 
         competitors = ai.get("competitors") or []
+        saas_potential = ai.get("saas_potential")
+        if saas_potential not in ("high", "medium", "low"):
+            saas_potential = None
+        saas_angle = (ai.get("saas_angle") or "").strip()[:60] or None
         data = {
             "repo_full_name": full_name,
             "stars": metrics.get("stars"),
@@ -79,6 +83,10 @@ class GithubEcosystemEnricher(BaseEnricher):
             "maturity": ai.get("maturity"),
             "unique_value": ai.get("unique_value"),
         }
+        if saas_potential:
+            data["saas_potential"] = saas_potential
+        if saas_angle:
+            data["saas_angle"] = saas_angle
 
         time.sleep(prompt_cfg.request_interval)
 

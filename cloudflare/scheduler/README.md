@@ -6,9 +6,11 @@ Cloudflare Worker `amazingindex-scheduler` 使用一个 UTC Cron Trigger `* * * 
 
 | 仓库 | 工作流 | 时间 | 输入 |
 | --- | --- | --- | --- |
+| octopus | daily_sources.yml | 00:40 | write=true |
 | octopus | deal_sources.yml | 07:17 | write_supabase=true |
 | octopus | shutdown_sources.yml | 07:37（需 D1 开启 `shutdowns`） | write_supabase=true |
 | ahaIndexSync | free-resources.yml | 09:16 | 默认，在 main 核验发布 |
+| ahaIndexSync | daily.yml | 02:00 | scheduled=true，等待采集完成后更新首页情报列表并触发构建 |
 | ahaIndexSync | daily-lifecycle.yml | 18:35 | scheduled=true，受 DAILY_LIFECYCLE=preview 控制，只预演 |
 | ahaIndexSync | verify-daily-deals.yml | 08:27、19:27 | publish=true，无指定日期 |
 | ahaIndexSync | verify-daily-shutdowns.yml | 08:47、19:47（需 D1 开启 `shutdowns`） | 默认（核验并生成每日报告，不写主站） |
@@ -17,7 +19,7 @@ Cloudflare Worker `amazingindex-scheduler` 使用一个 UTC Cron Trigger `* * * 
 | ahaIndex2 | people-avatars.yml | 05:30 | dry_run=false |
 | ahaIndex2 | renew-https.yml | 10:17 | mode=auto |
 
-基础计划共 57 次日度派发；在 D1 开启 `shutdowns` 门控后增加 3 次（共 60 次）。未计入手动、push、repository_dispatch 和下游触发。原有 pipeline-done 会继续独立触发网站和证书任务。实际执行时间取决于 GitHub 排队情况。
+基础计划共 59 次日度派发（保留每日采集与首页情报生产，已暂停高频动态/运动照片任务）；在 D1 开启 `shutdowns` 门控后增加 3 次（共 62 次）。未计入手动、push、repository_dispatch 和下游触发。原有 pipeline-done 会继续独立触发网站和证书任务。实际执行时间取决于 GitHub 排队情况。
 
 ## 部署与切换
 

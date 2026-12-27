@@ -106,6 +106,8 @@ hw = Evidence(HW+"account_faq/faq_rna_0012.html", ("个人认证", "中国大陆
 QW = "https://dev.qweather.com/docs/"
 BD = "https://fanyi-api.baidu.com/"
 DM = ALI+"document-mind/"
+BR = "https://www.brevo.com/"
+BRD = "https://developers.brevo.com/"
 PLANS += (
     Plan("qw-weather", "api", "和风天气", "天气预报", "5 万", "次 / 月", "按月",
          "天气与基础服务共享", "个人开发者账号", "按量计费", "pay", "支持中国大陆用户",
@@ -156,4 +158,80 @@ PLANS += (
          "仅用于告警。云产品、应用性能、前端性能和云拨测共用。每月 1 日补充至 1,000 条，额外短信需单独购买，监控对象可能另外计费。",
          Evidence(TC+"document/product/248/50131", ("每用户每月为1000条免费配额", "自费购买短信额度", "免费配额每月1号补充至1000条", "云产品监控、应用性能监控、前端性能监控、云拨测短信配额累计计数")),
          Evidence(TC+"document/product/248/30345", ("广州", "monitor.ap-guangzhou.tencentcloudapi.com")), tc),
+    Plan("brevo-email", "api", "Brevo", "邮件发送", "300", "封 / 天", "按天",
+         "部分邮件可能被判为垃圾邮件", "免绑卡 · 配自有域名", "达上限停发", "wait", "全球 SMTP 与 API 接入点",
+         ("使用邮箱与中国手机号注册免费账号（免绑信用卡），首次发信若遇沙盒提示可联系客服激活事务邮件。",
+          "绑定自有域名并配齐 SPF、DKIM 与 DMARC 记录后调用 API 或 SMTP 发信，降低进垃圾箱概率。"),
+         "每日 300 封（营销与事务共用，当日不结转），邮件底部带 Sent with Brevo 水印。共用海外免费发信 IP，发往国内邮箱时部分邮件可能被判为垃圾邮件。",
+         Evidence(BR+"free-smtp-server/", ("forever free plan", "300 emails a day", "no credit card needed", "paid plans start at $9/month")),
+         Evidence(BRD+"docs/getting-started", ("https://api.brevo.com/v3/account", "Configure SMTP relay", "Node.js, Python, and PHP")),
+         Evidence(BR+"legal/termsofuse/", ("User account creation", "Free plan", "Starter plan"))),
+)
+
+MS = "https://www.modelscope.cn/docs/"
+BM = "https://docs.bigmodel.cn/cn/"
+SF = "https://www.siliconflow.cn/"
+SFD = "https://docs.siliconflow.cn/docs/"
+CFW = "https://developers.cloudflare.com/"
+OR = "https://openrouter.ai/"
+GQ = "https://console.groq.com/docs/"
+GS = "https://aistudio.google.com/docs/"
+
+PLANS += (
+    Plan("ms-llm", "api", "魔搭 ModelScope", "模型推理", "Flash 125 次/天", " · Pro 0 次", "按天",
+         "必须实名认证阿里云 · 必须每天登录网站领券", "阿里云实名 · 验证邮箱 · 每日网页登录", "429 限流不扣费", "wait", "国内直连 OpenAI/Anthropic 兼容端点",
+         ("注册魔搭账号并在个人设置完成邮箱验证（消费魔粒的强制前置条件），同时绑定已完成实名认证的阿里云账号。",
+          "每天在浏览器登录一次魔搭官网触发 250 短期魔粒发放（登录 200 + 绑阿里云 50，24 小时清零），再使用 ms- 令牌调用 api-inference.modelscope.cn。"),
+         "DeepSeek-V4.1-Flash-1214 按 2 魔粒/次固定扣减（保底 125 次/天，不按 Token 数计费）；DeepSeek-V4-Pro 仅支持绑定自备付费 Key（0 次免费）。仅保单并发且禁高并发线上商用，纯后台调 API 不自动续领短期魔粒。",
+         Evidence(MS+"magicube/intro.md", ("200魔粒/日", "50魔粒/日", "短期魔粒生效时长24小时", "提供验证通过的个人邮箱")),
+         Evidence(MS+"model-service/API-Inference/limits.md", ("非商业化", "请勿用于需要高并发以及SLA保障的线上任务", "绑定阿里云账号", "实名认证", "旗舰模型(2魔粒/次)")),
+         Evidence(MS+"accounts/aliyun-binding-and-authorization.md", ("绑定阿里云账号", "ModelScope"))),
+    Plan("bigmodel-llm", "api", "智谱开放平台", "模型推理", "Flash 0 次", " · Pro 0 次（自研不限次）", "长期免费",
+         "无 DeepSeek · 自研 GLM-4.7-Flash 限并发", "手机号注册（调用免强制实名）", "免费款 0 元限流", "wait", "国内直连 open.bigmodel.cn",
+         ("使用中国大陆手机号注册智谱开放平台并创建 API Key（官方明确目前调用 API 不强制要求实名认证）。",
+          "显式指定免费模型 ID（如 GLM-4.7-Flash、GLM-4.6V-Flash 或 GLM-Z1-Flash），切勿误传 GLM-5.4 等付费型号。"),
+         "未上架 DeepSeek（Flash/Pro 锚点均为 0 次）。同档自研 GLM-4.7-Flash（200K 上下文）与 GLM-4.6V-Flash 长期 0 元不限日调用总次数，但受 V0 账户并发上限约束（超并发返回错误码 1302）。",
+         Evidence(BM+"guide/start/pricing.md", ("GLM-4.7-Flash", "免费", "GLM-5.4", "GLM-4.6V-Flash")),
+         Evidence(BM+"api/rate-limit.md", ("并发请求数限制", "错误码1302", "速率限制")),
+         Evidence(BM+"faq/authentication-issues.md", ("目前调用API并不强制要求实名认证", "个人人脸识别认证"))),
+    Plan("siliconflow-llm", "api", "硅基流动", "模型推理", "Flash 0 次", " · Pro 0 次（9B 免费款不限次）", "长期免费",
+         "必须个人实名认证 · 仅 9B 级与向量模型免费", "大陆手机号 · 支付宝个人实名", "免费款 429 不扣费", "wait", "国内直连 api.siliconflow.cn",
+         ("使用大陆常规运营商手机号注册硅基流动，在用户中心通过支付宝人脸识别完成个人实名认证。",
+          "仅调用标注为免费的开源模型（如 THUDM/GLM-Z1-9B-0414、BAAI/bge-m3、PaddleOCR-VL-1.5），不要带 Pro/ 付费前缀。"),
+         "DeepSeek-V4.1-Flash（日间 2/8 元/M）与 DeepSeek-V4-Pro（12/24 元/M）无持续免费额度（Flash/Pro 常驻均为 0 次，新客一次性赠金耗尽即止）。免费小模型限固定速率（通常 1,000 RPM / 50,000 TPM）。",
+         Evidence(SF+"pricing", ("DeepSeek-V4.1-Flash", "DeepSeek-V4-Pro", "GLM-Z1-9B-0414", "免费", "有免费额度或免费模型吗")),
+         Evidence(SFD+"userguide/faqs/rate-limit-and-upgradation", ("实名认证后使用全部的免费模型", "免费模型调用免费", "RPM", "TPM")),
+         Evidence(SFD+"userguide/faqs/authentication", ("个人实名认证", "身份证", "支付宝"))),
+    Plan("cf-workers-ai", "api", "Cloudflare Workers AI", "模型推理", "Flash 0 次", " · Pro 0 次（R1-32B 16 次/天）", "按天",
+         "DeepSeek V4 必须绑外币卡 · 免绑卡限 1 万 Neurons/天", "邮箱注册 Workers Free（免绑卡）", "免费版达上限停服", "wait", "Cloudflare 全球边缘接入点",
+         ("注册 Cloudflare 免费账号（默认开通 Workers Free，无需绑卡），创建 Workers AI API Token。",
+          "在免费版下调用未锁付费门槛的开源模型（如 @cf/deepseek-ai/deepseek-r1-distill-qwen-32b 或 llama-3.1-8b-instruct-fp8-fast）。"),
+         "@cf/deepseek-ai/deepseek-v4.1-flash-1214 与 deepseek-v4-pro-0813 均强制要求绑定付费方式才可调用（免绑卡 0 次；绑卡后 10,000 免费 Neurons/天按 4K入+1K出 折合 Flash 45 次/天、Pro 11 次/天，超额按 $0.011/千 Neurons 计费）。",
+         Evidence(CFW+"workers-ai/platform/pricing/index.md", ("10,000 Neurons per day at no charge", "Some models require a paid billing method", "@cf/deepseek-ai/deepseek-v4.1-flash-1214", "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b")),
+         Evidence(CFW+"workers-ai/platform/limits/index.md", ("Workers AI", "Rate limits")),
+         Evidence(CFW+"workers/platform/pricing/index.md", ("By default, users have access to the Workers Free plan", "Workers Paid plan"))),
+    Plan("openrouter-llm", "api", "OpenRouter", "模型推理", "Flash 0 次", " · Pro 0 次（:free 池 50 次/天）", "按天",
+         "无免费 DeepSeek · 未充值限 50 次/天 · 需开训练隐私开关", "邮箱注册免绑卡（充 10 美元升 1,000 次/天）", "429/402 停用不扣费", "wait", "全球 OpenAI 兼容聚合网关",
+         ("注册 OpenRouter 账号生成 API Key，在 Privacy 设置中确认免费上游所需的 Model Training 隐私路由开关。",
+          "调用时模型 ID 必须显式带 :free 后缀（如 z-ai/glm-5.3:free）或单独使用 openrouter/free 路由，切勿在 models 数组混入付费 Fallback。"),
+         "当前 :free 免费目录不含 DeepSeek 模型（Flash/Pro 均为 0 次）。未购 Credits 账号全站 :free 共享上限为 50 次/天（购买满 10 Credits 提升至 1,000 次/天），开启 Web Search 或付费 Fallback 会直接扣费或报 402。",
+         Evidence(OR+"docs/guides/routing/model-variants/free.md", (":free", "openrouter/free", "Fallbacks to paid models are billed")),
+         Evidence(OR+"docs/faq.md", ("50 free model API requests per day", "1000 requests per day", "purchased at least 10 credits")),
+         Evidence(OR+"terms", ("OpenRouter", "Terms"))),
+    Plan("groq-llm", "api", "GroqCloud", "模型推理", "Flash 0 次", " · Pro 0 次（开源 40~100 次/天）", "按天",
+         "无 DeepSeek · 需海外网络 · 限 10 RPM / 200K TPD", "邮箱注册 Free Plan（免绑卡 · 需海外网络）", "429 限流不扣费", "wait", "海外 api.groq.com 接入点",
+         ("在海外可用网络环境下使用邮箱注册 GroqCloud Free Plan 并创建 API Key（无需绑定信用卡）。",
+          "使用 OpenAI 兼容客户端调用 qwen/qwen3.8-27b 或 openai/gpt-oss-120b，严格控制请求并发在 10 RPM 与 8K TPM 以内。"),
+         "未上架 DeepSeek V4 系列（Flash/Pro 均为 0 次）。Free Plan 下 qwen/qwen3.8-27b 与 gpt-oss-120b 各限 100 次/天（RPD）及 200K Tokens/天（按标准 5K/次满载约 40 次/天），超限返回 HTTP 429 不产生欠费。",
+         Evidence(GQ+"rate-limits", ("qwen/qwen3.8-27b", "openai/gpt-oss-120b", "200K", "429 Too Many Requests")),
+         Evidence(GQ+"models", ("Groq", "Models")),
+         Evidence(GQ+"quickstart", ("Create an API Key", "Quickstart"))),
+    Plan("google-ai-studio", "api", "Google AI Studio", "模型推理", "Flash 0 次", " · Pro 0 次（Gemini 免费档限频）", "按天",
+         "必须海外网络环境 · 免费档输入内容用于训练", "Google 账号免绑卡 · 必须支持地区海外 IP", "429 限流不扣费", "wait", "海外 Gemini Developer API 接入点",
+         ("在官方支持国家/地区的海外网络环境下登录 Google AI Studio 创建免费项目 API Key（不绑定 Cloud Billing 计费账户）。",
+          "调用 Free Tier 开放的 gemini-helium、gemini-4-hydrogen、gemini-3.8-flash 或 Gemma 4 模型，切勿传入真实用户隐私数据。"),
+         "自研平台无 DeepSeek，且自家旗舰 Gemini Carbon / Neon 免费档不可用（Flash/Pro 锚点均记 0 次）。不支持中国大陆与港澳 IP 直连；免费档请求与生成内容会被 Google 用于改进产品，太平洋时间午夜重置 RPD。",
+         Evidence(GS+"pricing.md", ("Gemini Carbon is not available on the Free tier", "Free of charge", "Content used to improve our products")),
+         Evidence(GS+"rate-limits.md", ("Requests per day", "429 RESOURCE_EXHAUSTED", "midnight Pacific time")),
+         Evidence(GS+"available-regions.md", ("Available regions for Google AI Studio and Gemini API", "supported regions"))),
 )
