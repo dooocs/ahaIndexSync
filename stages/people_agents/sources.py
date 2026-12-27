@@ -94,6 +94,31 @@ class DeliverableProbeResult:
     error: str = ""
 
 
+def _extract_readable_html_snippet(body: str) -> str:
+    """Extracts <title>, meta description, and visible body prose while stripping scripts/styles."""
+    parts: list[str] = []
+    title_m = re.search(r"<title[^>]*>([\s\S]*?)</title>", body[:40_000], re.I)
+    if title_m:
+        t = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", title_m.group(1))).strip()
+        if t:
+            parts.append(t)
+    for meta_m in re.finditer(
+        r'<meta[^>]+(?:name|property)=["\'](?:description|og:description|twitter:description)["\'][^>]+content=["\']([^"\']+)["\']',
+        body[:60_000],
+        re.I,
+    ):
+        desc = re.sub(r"\s+", " ", meta_m.group(1)).strip()
+        if desc and desc not in parts:
+            parts.append(desc)
+
+    stripped = re.sub(r"<(?:script|style|noscript|svg|head)[\s\S]*?</(?:script|style|noscript|svg|head)>", " ", body[:120_000], flags=re.I)
+    stripped = re.sub(r"<[^>]+>", " ", stripped)
+    stripped = re.sub(r"\s+", " ", stripped).strip()
+    if stripped:
+        parts.append(stripped[:900])
+    return " · ".join(parts)[:1200]
+
+
 def probe_deliverable_health(url: str, *, timeout: float = 10.0) -> DeliverableProbeResult:
     """Safely probes a person's primary deliverable URL for liveness and domain hijacking/parking."""
     if not is_https_url(url):
@@ -109,8 +134,7 @@ def probe_deliverable_health(url: str, *, timeout: float = 10.0) -> DeliverableP
             raw = resp.read(250_000)
             body = raw.decode("utf-8", errors="ignore")
             hijacked = bool(SCAM_OR_PARKED_RE.search(body[:40_000]))
-            clean_snippet = re.sub(r"<[^>]+>", " ", body[:20_000])
-            clean_snippet = re.sub(r"\s+", " ", clean_snippet).strip()[:1200]
+            clean_snippet = _extract_readable_html_snippet(body)
             return DeliverableProbeResult(
                 url=url,
                 reachable=200 <= code < 400 and not hijacked,
