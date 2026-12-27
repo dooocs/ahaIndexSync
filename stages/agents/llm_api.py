@@ -37,9 +37,10 @@ VALID_MATCH_MODES = frozenset(
     {
         "exact",
         "same_family_nearest",
+        "vendor_equivalent",
+        "small_model_only",
         "byok_excluded",
         "paid_method_gated",
-        "vendor_equivalent",
         "not_offered",
     }
 )
@@ -264,6 +265,8 @@ def compute_llm_barrel_level(
         return "L0"
     if constraints.max_concurrency is not None and constraints.max_concurrency <= 1:
         return "L0"
+    if metering.flash.match_mode == "small_model_only":
+        return "L0"
     if metering.flash.period == "one_off" and not metering.equivalent_note:
         return "L0"
     if effective_daily_calls <= 50:
@@ -285,9 +288,11 @@ def _compute_anchor(spec: dict[str, Any], benchmark_model: str) -> AnchorCallQuo
         raise ValueError(f"Invalid period: {period!r}")
     actual_model = spec.get("actual_model", benchmark_model)
 
-    if mode in ("byok_excluded", "paid_method_gated", "not_offered", "vendor_equivalent"):
+    if mode in ("byok_excluded", "paid_method_gated", "not_offered", "small_model_only") or (
+        mode == "vendor_equivalent" and "billing_mode" not in spec
+    ):
         calls: int | str = 0
-        formula = spec.get("reason", "无平台自付免费额度")
+        formula = spec.get("reason", "无主力同档免费额度")
     else:
         billing = spec["billing_mode"]
         if billing == "per_call_points":
@@ -415,7 +420,11 @@ class LlmApiDealAgent(BaseL2DealAgent):
         effective_daily = int(
             payload.get(
                 "effective_daily_calls",
-                flash_q.free_calls if isinstance(flash_q.free_calls, int) and flash_q.period == "per_day" else 0,
+                999
+                if flash_q.free_calls == "unlimited_rate_capped" and flash_q.period == "per_day"
+                else flash_q.free_calls
+                if isinstance(flash_q.free_calls, int) and flash_q.period == "per_day"
+                else 0,
             )
         )
         level = compute_llm_barrel_level(metering, constraints, effective_daily_calls=effective_daily)
