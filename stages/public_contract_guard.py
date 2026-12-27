@@ -22,6 +22,12 @@ from urllib.parse import urlsplit
 from stages.deal_devices import device_offer
 from stages.deal_publication import safe_item
 from stages.deal_review import CN, instant
+from stages.people_agents.schema import (
+    SLUG_RE,
+    is_https_url,
+    validate_person_dossier,
+    validate_tag_bundle,
+)
 from stages.shutdown_rules import VALID_CATEGORIES, parse_iso_date
 
 _FREE_URL_RE = re.compile(r"^https://[a-z0-9.-]+/[a-zA-Z0-9_./~-]+$")
@@ -374,9 +380,108 @@ def validate_shutdowns_catalog(
     return True, f"ok:{total_verified}_verified_{len(candidates)}_candidates"
 
 
+def validate_people_weekly_catalog(
+    catalog: object,
+    *,
+    now: datetime | str | None = None,
+    previous_catalog: dict | None = None,
+    max_drop_ratio: float = 0.2,
+    allow_shrink: bool = False,
+    min_baseline_for_drop_guard: int = 10,
+) -> tuple[bool, str]:
+    if not isinstance(catalog, dict) or catalog.get("version") != 1:
+        return False, "invalid_catalog_version"
+    try:
+        checked_dt = instant(catalog.get("checkedAt") or "")
+    except (ValueError, TypeError):
+        return False, "invalid_checked_at"
+    now_dt = instant(now) if isinstance(now, str) else (now or datetime.now(CN))
+    if checked_dt > now_dt + timedelta(minutes=5):
+        return False, "checked_at_in_future"
+
+    featured_limit = catalog.get("featuredLimit")
+    if featured_limit != 100:
+        return False, f"invalid_featured_limit:{featured_limit!r}"
+
+    tags_by_slug = catalog.get("tagsBySlug")
+    if not isinstance(tags_by_slug, dict):
+        return False, "tags_by_slug_not_object"
+    for slug, raw_tag in tags_by_slug.items():
+        if not isinstance(slug, str) or not SLUG_RE.match(slug):
+            return False, f"invalid_tag_slug:{slug!r}"
+        ok, detail = validate_tag_bundle(raw_tag)
+        if not ok:
+            return False, f"invalid_tag_bundle:{slug}:{detail}"
+
+    evicted_slugs = catalog.get("evictedSlugs")
+    if (
+        not isinstance(evicted_slugs, list)
+        or any(not isinstance(s, str) or not SLUG_RE.match(s) for s in evicted_slugs)
+        or evicted_slugs != sorted(set(evicted_slugs))
+    ):
+        return False, "invalid_evicted_slugs"
+
+    active_slugs = set(tags_by_slug) - set(evicted_slugs)
+    if len(active_slugs) > featured_limit:
+        return False, f"featured_limit_exceeded:{len(active_slugs)}"
+
+    dossiers = catalog.get("dossiers")
+    if not isinstance(dossiers, list):
+        return False, "dossiers_not_list"
+    seen_dossier_slugs: set[str] = set()
+    for idx, dossier in enumerate(dossiers):
+        if not isinstance(dossier, dict):
+            return False, f"dossier_not_object:{idx}"
+        leaked = set(dossier) & _FORBIDDEN_CANDIDATE_KEYS
+        if leaked:
+            return False, f"dossier_leaked_fields:{sorted(leaked)}"
+        dslug = dossier.get("slug")
+        if dslug in seen_dossier_slugs:
+            return False, f"duplicate_dossier_slug:{dslug}"
+        ok, detail = validate_person_dossier(dossier, tags_by_slug.get(dslug))
+        if not ok:
+            return False, detail
+        seen_dossier_slugs.add(dslug)
+
+    watchlist = catalog.get("watchlist")
+    if not isinstance(watchlist, list):
+        return False, "watchlist_not_list"
+    for idx, item in enumerate(watchlist):
+        if not isinstance(item, dict):
+            return False, f"watchlist_not_object:{idx}"
+        leaked = set(item) & _FORBIDDEN_CANDIDATE_KEYS
+        if leaked:
+            return False, f"watchlist_leaked_fields:{sorted(leaked)}"
+        wslug = item.get("slug")
+        if not isinstance(wslug, str) or not SLUG_RE.match(wslug):
+            return False, f"invalid_watchlist_slug:{wslug!r}"
+        if wslug in active_slugs:
+            return False, f"watchlist_overlaps_active:{wslug}"
+        if not is_https_url(item.get("sourceUrl")) or not is_https_url(item.get("workUrl")):
+            return False, f"watchlist_non_https_url:{wslug}"
+
+    if (
+        not allow_shrink
+        and isinstance(previous_catalog, dict)
+        and isinstance(previous_catalog.get("tagsBySlug"), dict)
+    ):
+        prev_tags = previous_catalog["tagsBySlug"]
+        prev_evicted = set(previous_catalog.get("evictedSlugs") or [])
+        prev_active = len(set(prev_tags) - prev_evicted)
+        if prev_active >= min_baseline_for_drop_guard:
+            min_allowed = max(1, int(prev_active * (1.0 - max_drop_ratio)))
+            if len(active_slugs) < min_allowed:
+                return (
+                    False,
+                    f"circuit_breaker_drop:{len(active_slugs)}_below_{min_allowed}_from_{prev_active}",
+                )
+
+    return True, f"ok:{len(active_slugs)}_active_{len(dossiers)}_dossiers"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate public JSON snapshots against consumer contracts")
-    parser.add_argument("--kind", choices=("free-resources", "deals", "shutdowns"), required=True)
+    parser.add_argument("--kind", choices=("free-resources", "deals", "shutdowns", "people-weekly"), required=True)
     parser.add_argument("--catalog", type=Path, required=True)
     parser.add_argument("--providers", type=Path, default=None)
     parser.add_argument("--previous", type=Path, default=None)
@@ -403,6 +508,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif args.kind == "deals":
         ok, detail = validate_deals_catalog(
+            catalog,
+            previous_catalog=previous,
+            allow_shrink=args.allow_shrink,
+        )
+    elif args.kind == "people-weekly":
+        ok, detail = validate_people_weekly_catalog(
             catalog,
             previous_catalog=previous,
             allow_shrink=args.allow_shrink,

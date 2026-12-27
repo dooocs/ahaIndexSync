@@ -14,12 +14,13 @@ Cloudflare Worker `amazingindex-scheduler` 使用一个 UTC Cron Trigger `* * * 
 | ahaIndexSync | daily-lifecycle.yml | 18:35 | scheduled=true，受 DAILY_LIFECYCLE=preview 控制，只预演 |
 | ahaIndexSync | verify-daily-deals.yml | 08:27、19:27 | publish=true，无指定日期 |
 | ahaIndexSync | verify-daily-shutdowns.yml | 08:47、19:47（需 D1 开启 `shutdowns`） | 默认（核验并生成每日报告，不写主站） |
+| ahaIndexSync | weekly-people.yml | 每周一 06:25 | publish=true，自动核验并发布每周人物名录（去旧迎新） |
 | ahaIndex2 | google-login-keys.yml | 每小时 13 分和 43 分 | 默认 |
 | ahaIndex2 | https-expiry.yml | 11:47、23:47 | drill=false |
 | ahaIndex2 | people-avatars.yml | 05:30 | dry_run=false |
 | ahaIndex2 | renew-https.yml | 10:17 | mode=auto |
 
-基础计划共 59 次日度派发（保留每日采集与首页情报生产，已暂停高频动态/运动照片任务）；在 D1 开启 `shutdowns` 门控后增加 3 次（共 62 次）。未计入手动、push、repository_dispatch 和下游触发。原有 pipeline-done 会继续独立触发网站和证书任务。实际执行时间取决于 GitHub 排队情况。
+平日基础计划共 59 次日度派发（每周一额外运行 1 次每周人物名录自动核验与去旧迎新；保留每日采集与首页情报生产，已暂停高频动态/运动照片任务）；在 D1 开启 `shutdowns` 门控后每日增加 3 次（平日共 62 次）。未计入手动、push、repository_dispatch 和下游触发。原有 pipeline-done 会继续独立触发网站和证书任务。实际执行时间取决于 GitHub 排队情况。
 
 ## 部署与切换
 
