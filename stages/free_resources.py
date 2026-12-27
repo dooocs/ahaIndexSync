@@ -98,7 +98,15 @@ def download(url):
     request = Request(url, headers={"User-Agent": "AmazingIndex/1.0 (+https://www.amazingindex.com/deals)",
                                     "Accept-Encoding": "gzip, deflate", "Accept-Language": "zh-CN,zh;q=0.9"})
     with build_opener(SameSite()).open(request, timeout=15) as page:
-        if page.status != 200 or page.headers.get_content_type() != ("text/plain" if url==INDEX else "text/html"):
+        ctype = page.headers.get_content_type()
+        allowed = (
+            ("text/plain",)
+            if url == INDEX
+            else ("text/html", "text/markdown", "text/plain")
+            if url.endswith(".md")
+            else ("text/html",)
+        )
+        if page.status != 200 or ctype not in allowed:
             raise ValueError("非正常文档")
         raw = page.read(4_000_001)
         if len(raw) > 4_000_000:
@@ -117,7 +125,13 @@ def visible(html):
 
 
 def fetch(url):
-    return compact(visible(download(url)))
+    raw = download(url)
+    if url.endswith(".md"):
+        text = raw.strip()
+        if not text or "访问过于频繁" in text or "请完成安全验证" in text:
+            raise ValueError("文档不可读")
+        return compact(text)
+    return compact(visible(raw))
 
 
 def probe(url):
