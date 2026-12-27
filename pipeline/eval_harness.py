@@ -266,6 +266,9 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
             for k, v in tag_checks.items():
                 if actual_tags.get(k) != v:
                     return False, f"tag mismatch for {slug}.{k}: expected {v!r}, got {actual_tags.get(k)!r}"
+        for absent in exp.get("absent_slugs") or ():
+            if absent in catalog["tagsBySlug"] or any(d["slug"] == absent for d in catalog["dossiers"]):
+                return False, f"expected non-human/disqualified slug {absent!r} to be absent from catalog"
         return True, f"promoted={decisions['promoted']}, active={decisions['activeCount']}"
 
     raise ValueError(f"Unknown eval category: {cat!r}")

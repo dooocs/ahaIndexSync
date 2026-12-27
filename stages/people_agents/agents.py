@@ -30,6 +30,7 @@ from stages.people_agents.schema import (
     STAGES,
     PersonCandidateLead,
     PersonTagBundle,
+    clean_public_https_url,
     derive_top_category,
     is_https_url,
     validate_person_dossier,
@@ -61,8 +62,152 @@ TRIVIAL_HABIT_RE = re.compile(
 )
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 URL_EXTRACT_RE = re.compile(r"https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}(?:/[^\s\"'<>)\]]*)?")
-X_HANDLE_RE = re.compile(r"(?:https?://(?:www\.)?(?:x|twitter)\.com/|@)([A-Za-z0-9_]{2,15})\b")
+X_URL_HANDLE_RE = re.compile(r"https?://(?:www\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{2,15})(?:[/?#]|$)", re.I)
+X_EXPLICIT_HANDLE_RE = re.compile(r"(?:\bX\s*@|\btwitter\s*@|@)([A-Za-z0-9_]{2,15})\b", re.I)
+X_STRICT_CONTEXT_RE = re.compile(r"(?:\bX\s*@|\btwitter\s*@|\bI\s+am\s+@|\bby\s+@)([A-Za-z0-9_]{2,15})\b", re.I)
 GH_HANDLE_RE = re.compile(r"https?://(?:www\.)?github\.com/([A-Za-z0-9-]+)(?:/([A-Za-z0-9._-]+))?")
+
+RESERVED_X_HANDLES = frozenset(
+    {
+        "home",
+        "i",
+        "intent",
+        "share",
+        "search",
+        "explore",
+        "hashtag",
+        "settings",
+        "notifications",
+        "messages",
+        "status",
+        "producthunt",
+        "ycombinator",
+        "hackernews",
+        "github",
+        "claude",
+        "anthropic",
+        "anthropics",
+        "openai",
+        "google",
+        "gemini",
+        "alibaba",
+        "vercel",
+        "cloudflare",
+        "trustmrr",
+    }
+)
+
+NON_HUMAN_ORG_SLUGS = frozenset(
+    {
+        "alibaba",
+        "aliyun",
+        "alipay",
+        "antgroup",
+        "google",
+        "google-gemini",
+        "googleapis",
+        "google-deepmind",
+        "deepmind",
+        "anthropics",
+        "anthropic",
+        "claude",
+        "openai",
+        "microsoft",
+        "azure",
+        "meta",
+        "meta-llama",
+        "facebook",
+        "facebookresearch",
+        "apple",
+        "amazon",
+        "aws",
+        "awslabs",
+        "nvidia",
+        "intel",
+        "amd",
+        "tencent",
+        "bytedance",
+        "tiktok",
+        "baidu",
+        "paddlepaddle",
+        "huawei",
+        "xiaomi",
+        "deepseek",
+        "deepseek-ai",
+        "qwen",
+        "qwenlm",
+        "modelscope",
+        "zhipuai",
+        "thudm",
+        "moonshotai",
+        "01-ai",
+        "mistralai",
+        "huggingface",
+        "vercel",
+        "nextjs",
+        "cloudflare",
+        "supabase",
+        "firebase",
+        "stripe",
+        "shopify",
+        "github",
+        "gitlab",
+        "docker",
+        "kubernetes",
+        "apache",
+        "linux",
+        "mozilla",
+        "canonical",
+        "redhat",
+        "hashicorp",
+        "datadog",
+        "sentry",
+        "posthog",
+        "langchain-ai",
+        "run-llama",
+        "crewaiinc",
+        "agno-agi",
+        "browser-use",
+        "pydantic",
+        "astral-sh",
+        "shadcn-ui",
+        "tailwindlabs",
+        "radix-ui",
+        "producthunt",
+        "ycombinator",
+        "hackernews",
+        "trustmrr",
+        "v2ex",
+        "sspai",
+        "thesysdev",
+        "thesys",
+        "nextlevelbuilder",
+        "future-agi",
+        "futureagi",
+    }
+)
+NON_HUMAN_ORG_PREFIXES = (
+    "google-",
+    "alibaba-",
+    "anthropic-",
+    "openai-",
+    "microsoft-",
+    "meta-",
+    "bytedance-",
+    "tencent-",
+    "deepseek-",
+    "qwen-",
+)
+ORG_ENTITY_WORD_RE = re.compile(
+    r"\b(?:inc|llc|ltd|corp|corporation|company|labs?|research|studios?|team|official|"
+    r"foundation|institute|university|academy|agency|ventures|capital|partners|"
+    r"technologies|technology|solutions|enterprise|collective|group)\b|"
+    r"官方|团队|实验室|研究院|有限公司|集团|科技|工作室",
+    re.I,
+)
+BRAND_HANDLE_SUFFIX_RE = re.compile(
+    r"^[a-z0-9-]+(?:dev|devs|ai|agi|tech|labs|hq|bot|cli|sdk|ui|api|builder|builders|cloud|org)$"
+)
 
 AGGREGATOR_HOSTS = frozenset(
     {
@@ -100,6 +245,40 @@ def _slugify(raw: str) -> str:
     return f"builder-{digest}"
 
 
+def is_non_human_entity(name: str, slug: str = "", work_name: str = "") -> bool:
+    """Blocks corporate/big-tech organizations, labs, research groups, and repo handles from /people."""
+    clean_name = (name or "").strip()
+    lower_name = clean_name.lower()
+    lower_slug = (slug or "").strip().lower()
+    if not clean_name:
+        return True
+    if lower_name in NON_HUMAN_ORG_SLUGS or lower_slug in NON_HUMAN_ORG_SLUGS:
+        return True
+    if any(lower_name.startswith(p) or lower_slug.startswith(p) for p in NON_HUMAN_ORG_PREFIXES):
+        return True
+    if ORG_ENTITY_WORD_RE.search(clean_name):
+        return True
+    # Repo `owner/repo` disguised as a person where display name is just the org/brand handle
+    if "/" in (work_name or ""):
+        owner_part = work_name.split("/", 1)[0].strip().lower()
+        if owner_part == lower_name and " " not in clean_name and not CJK_RE.search(clean_name):
+            return True
+    # Single-token ASCII handle ending in brand/product suffixes (`thesysdev`, `nextlevelbuilder`, `futureagi`)
+    if " " not in clean_name and not CJK_RE.search(clean_name) and BRAND_HANDLE_SUFFIX_RE.match(lower_name):
+        return True
+    return False
+
+
+def _looks_like_richer_human_name(candidate: str, current: str) -> bool:
+    cand = (candidate or "").strip()
+    curr = (current or "").strip()
+    if not cand or is_non_human_entity(cand):
+        return False
+    if (" " in cand or CJK_RE.search(cand)) and (" " not in curr and not CJK_RE.search(curr)):
+        return True
+    return False
+
+
 def is_disqualified_lead(title: str, content: str, url: str = "") -> tuple[bool, str]:
     blob = f"{title}\n{content}"
     if device_offer({"title": title, "benefit": content, "url": url}):
@@ -135,31 +314,38 @@ class PersonScoutAgent:
         for obs in observations:
             title = str(obs.get("title") or "").strip()
             content = str(obs.get("content") or "").strip()
-            obs_url = str(obs.get("url") or "").strip()
-            if not title or not is_https_url(obs_url):
+            obs_url = clean_public_https_url(obs.get("url") or "")
+            if not title or not obs_url:
+                continue
+
+            extra = obs.get("extra") if isinstance(obs.get("extra"), dict) else {}
+            metrics = obs.get("metrics") if isinstance(obs.get("metrics"), dict) else {}
+            channel = str(obs.get("sub_source_type") or extra.get("source_tag") or "feed").strip().lower()
+            src_type = str(obs.get("source_type") or "").strip().lower()
+            if src_type == "code_host" or channel in ("github", "github_trending", "github_search"):
                 continue
 
             bad, _ = is_disqualified_lead(title, content, obs_url)
             if bad:
                 continue
 
-            extra = obs.get("extra") if isinstance(obs.get("extra"), dict) else {}
-            metrics = obs.get("metrics") if isinstance(obs.get("metrics"), dict) else {}
-            channel = str(obs.get("sub_source_type") or extra.get("source_tag") or "feed").lower()
-
             author_name = str(obs.get("author_id") or extra.get("founder_name") or "").strip()
-            author_url = str(obs.get("author_url") or "").strip()
-            website = str(extra.get("website") or "").strip()
+            # Product Hunt multi-maker list: take the primary individual maker name
+            if "," in author_name:
+                author_name = author_name.split(",", 1)[0].strip()
+            author_url = clean_public_https_url(obs.get("author_url") or "")
+            website = clean_public_https_url(extra.get("website") or "")
+            hn_thread_url = clean_public_https_url(extra.get("hn_url") or "")
             work_name = str(extra.get("startup_name") or "").strip()
 
             x_handle = ""
             if author_url and ("x.com/" in author_url or "twitter.com/" in author_url):
-                m = X_HANDLE_RE.search(author_url)
-                if m:
+                m = X_URL_HANDLE_RE.search(author_url)
+                if m and m.group(1).lower() not in RESERVED_X_HANDLES:
                     x_handle = m.group(1).lower()
             if not x_handle:
-                m = X_HANDLE_RE.search(content)
-                if m:
+                m = X_URL_HANDLE_RE.search(content) or X_STRICT_CONTEXT_RE.search(content)
+                if m and m.group(1).lower() not in RESERVED_X_HANDLES:
                     x_handle = m.group(1).lower()
 
             gh_handle = ""
@@ -173,18 +359,36 @@ class PersonScoutAgent:
                 "explore",
                 "marketplace",
                 "sponsors",
+                *NON_HUMAN_ORG_SLUGS,
             ):
                 gh_handle = gh_match.group(1).lower()
 
-            embedded_urls = [u.rstrip(".,;:!?)") for u in URL_EXTRACT_RE.findall(content) if is_https_url(u.rstrip(".,;:!?)"))]
-            if is_https_url(website):
+            embedded_urls = [
+                clean_public_https_url(u.rstrip(".,;:!?)"))
+                for u in URL_EXTRACT_RE.findall(content)
+            ]
+            embedded_urls = [u for u in embedded_urls if u]
+
+            if website and _host_of(website) not in AGGREGATOR_HOSTS:
                 work_url = website
             else:
                 work_url = next((u for u in embedded_urls if _host_of(u) not in AGGREGATOR_HOSTS), "")
                 if not work_url and _host_of(obs_url) not in AGGREGATOR_HOSTS:
                     work_url = obs_url
+                # TrustMRR startup verification pages serve as verified deliverable proof when website is omitted
+                elif (
+                    not work_url
+                    and channel == "trustmrr"
+                    and obs_url.startswith("https://trustmrr.com/startup/")
+                    and float(metrics.get("mrr") or 0) > 0
+                ):
+                    work_url = obs_url
 
-            primary_domain = _host_of(work_url) if work_url and _host_of(work_url) != "github.com" else ""
+            primary_domain = (
+                _host_of(work_url)
+                if work_url and _host_of(work_url) not in ("github.com", "trustmrr.com")
+                else ""
+            )
 
             if not author_name:
                 if x_handle:
@@ -196,6 +400,10 @@ class PersonScoutAgent:
 
             if not work_name:
                 work_name = title.split(":")[0].split("–")[0].split("—")[0].strip()[:48]
+
+            slug_seed = x_handle or gh_handle or (primary_domain.split(".")[0] if primary_domain else "") or author_name
+            if is_non_human_entity(author_name, _slugify(slug_seed), work_name):
+                continue
 
             # Entity resolution across X handle, GitHub handle, or product domain
             identity_tokens = [
@@ -229,16 +437,18 @@ class PersonScoutAgent:
             for t in identity_tokens:
                 alias_to_key[t] = canonical_key
 
+            if _looks_like_richer_human_name(author_name, lead.name):
+                lead.name = author_name
             if x_handle and not lead.x_handle:
                 lead.x_handle = x_handle
             if gh_handle and not lead.github_handle:
                 lead.github_handle = gh_handle
-            if work_url and not lead.work_url:
+            if work_url and (not lead.work_url or _host_of(lead.work_url) == "trustmrr.com"):
                 lead.work_url = work_url
             if primary_domain and not lead.primary_domain:
                 lead.primary_domain = primary_domain
 
-            for candidate_url in (obs_url, work_url, author_url):
+            for candidate_url in (obs_url, hn_thread_url, work_url, author_url):
                 if is_https_url(candidate_url) and candidate_url not in lead.source_urls:
                     lead.source_urls.append(candidate_url)
             lead.source_titles[obs_url] = title
@@ -703,6 +913,15 @@ class WeeklyLifecycleCurator:
         updated_slugs: list[str] = []
         newly_evicted: list[dict[str, str]] = []
 
+        # 0. Self-healing hygiene pass: purge any non-human org/repo dynamic dossiers from prior snapshots
+        for dslug, ddoc in list(existing_dynamic_dossiers.items()):
+            if dslug in baseline_dossier_slugs:
+                continue
+            if is_non_human_entity(str(ddoc.get("name") or ""), dslug, str(ddoc.get("cardWorks") or "")):
+                existing_dynamic_dossiers.pop(dslug, None)
+                tags_by_slug.pop(dslug, None)
+                evicted_slugs.discard(dslug)
+
         # 1. Apply delta updates to existing dossiers
         for slug, updated_doc in delta_dossiers.items():
             existing_dynamic_dossiers[slug] = updated_doc
@@ -774,26 +993,35 @@ class WeeklyLifecycleCurator:
         prior_watch = [
             w
             for w in (previous_catalog.get("watchlist") or [])
-            if isinstance(w, dict) and isinstance(w.get("slug"), str) and w["slug"] not in tags_by_slug
+            if isinstance(w, dict)
+            and isinstance(w.get("slug"), str)
+            and w["slug"] not in tags_by_slug
+            and not is_non_human_entity(str(w.get("name") or ""), w["slug"])
         ]
         watch_by_slug: dict[str, dict[str, Any]] = {w["slug"]: w for w in prior_watch}
         for w in watchlisted_leads:
-            if w["slug"] not in tags_by_slug:
+            if w["slug"] not in tags_by_slug and not is_non_human_entity(str(w.get("name") or ""), w["slug"]):
                 watch_by_slug[w["slug"]] = w
 
         cutoff = (now_dt - timedelta(days=WATCHLIST_TTL_DAYS)).strftime("%Y-%m-%d")
-        clean_watchlist = [
-            {
-                "slug": w["slug"],
-                "name": w["name"],
-                "workUrl": w["workUrl"],
-                "sourceUrl": w["sourceUrl"],
-                "firstSeen": w.get("firstSeen", now_date),
-                "reason": w["reason"],
-            }
-            for w in watch_by_slug.values()
-            if str(w.get("firstSeen", now_date)) >= cutoff and is_https_url(w.get("sourceUrl"))
-        ][:60]
+        clean_watchlist = []
+        for w in watch_by_slug.values():
+            if str(w.get("firstSeen", now_date)) < cutoff:
+                continue
+            s_url = clean_public_https_url(w.get("sourceUrl") or "")
+            w_url = clean_public_https_url(w.get("workUrl") or "") or s_url
+            if s_url and w_url:
+                clean_watchlist.append(
+                    {
+                        "slug": w["slug"],
+                        "name": w["name"],
+                        "workUrl": w_url,
+                        "sourceUrl": s_url,
+                        "firstSeen": w.get("firstSeen", now_date),
+                        "reason": w["reason"],
+                    }
+                )
+        clean_watchlist = clean_watchlist[:60]
 
         catalog = {
             "version": 1,

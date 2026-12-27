@@ -18,11 +18,13 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
-from stages.people_agents.schema import is_https_url
+from stages.people_agents.schema import clean_public_https_url, is_https_url
 
 USER_AGENT = "AmazingIndex-PeopleVerifier/1.0 (+https://www.amazingindex.com/people)"
 
-# Octopus scrapers carrying founder / indie maker / creator signals
+# Octopus scrapers carrying individual human founder / indie maker signals.
+# Raw GitHub Trending/Search (`github*` / `code_host`) and generic corporate news RSS
+# are intentionally excluded so corporate org repos never masquerade as human people.
 PEOPLE_OCTOPUS_SOURCES: tuple[str, ...] = (
     "trustmrr",
     "show_hn",
@@ -32,8 +34,6 @@ PEOPLE_OCTOPUS_SOURCES: tuple[str, ...] = (
     "microlaunch",
     "uneed",
     "devhunt",
-    "github",
-    "rss",
 )
 
 # Curated first-party creator & indie retrospective RSS feeds (HTTPS-only)
@@ -154,9 +154,11 @@ def load_octopus_people_signals(sb: Any, reference_day: date, *, lookback_days: 
         )
         data = query.execute().data or []
         for r in data:
-            sub = str(r.get("sub_source_type") or "").lower()
-            src = str(r.get("source_type") or "").lower()
-            if any(token in sub or token in src for token in PEOPLE_OCTOPUS_SOURCES):
+            sub = str(r.get("sub_source_type") or "").strip().lower()
+            src = str(r.get("source_type") or "").strip().lower()
+            if src == "code_host" or sub.startswith("github"):
+                continue
+            if any(sub == token or sub.startswith(f"{token}_") for token in PEOPLE_OCTOPUS_SOURCES):
                 rows.append(r)
     except Exception as exc:
         print(f"::warning::读取 Octopus 近期人物线索失败 ({type(exc).__name__})")
@@ -176,7 +178,7 @@ def parse_rss_items(xml_text: str, channel_tag: str, *, max_items: int = 25) -> 
     # RSS 2.0 <item>
     for item in root.findall(".//item")[:max_items]:
         title = (item.findtext("title") or "").strip()
-        link = (item.findtext("link") or "").strip()
+        link = clean_public_https_url(item.findtext("link") or "")
         desc = (item.findtext("description") or "").strip()
         author = (item.findtext("author") or "").strip()
         if title and is_https_url(link):
@@ -199,7 +201,7 @@ def parse_rss_items(xml_text: str, channel_tag: str, *, max_items: int = 25) -> 
     for entry in root.findall(f".//{atom_ns}entry")[:max_items]:
         title = (entry.findtext(f"{atom_ns}title") or "").strip()
         link_el = entry.find(f"{atom_ns}link")
-        link = (link_el.attrib.get("href") if link_el is not None else "") or ""
+        link = clean_public_https_url((link_el.attrib.get("href") if link_el is not None else "") or "")
         summary = (entry.findtext(f"{atom_ns}summary") or entry.findtext(f"{atom_ns}content") or "").strip()
         author_el = entry.find(f"{atom_ns}author/{atom_ns}name")
         author = (author_el.text if author_el is not None and author_el.text else "").strip()

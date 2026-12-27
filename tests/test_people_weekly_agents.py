@@ -24,7 +24,8 @@ from stages.people_agents import (
     validate_person_dossier,
     validate_tag_bundle,
 )
-from stages.people_agents.agents import CN
+from stages.people_agents.agents import CN, is_non_human_entity
+from stages.people_agents.schema import clean_public_https_url
 from stages.people_agents.sources import (
     DeliverableProbeResult,
     parse_rss_items,
@@ -102,6 +103,25 @@ class PeopleWeeklyAgentsTests(unittest.TestCase):
         self.assertEqual(probe_deliverable_health("https://localhost/test").error, "non_https")
         self.assertEqual(probe_deliverable_health("https://127.0.0.1/admin").error, "untrusted_host")
         self.assertEqual(probe_deliverable_health("https://service.local/test").error, "untrusted_host")
+
+        # Corporate / Big-Tech / Brand / Research org entities are blocked from /people
+        self.assertTrue(is_non_human_entity("alibaba", "alibaba", "alibaba/open-code-review"))
+        self.assertTrue(is_non_human_entity("google-gemini", "google-gemini", "google-gemini/demolab"))
+        self.assertTrue(is_non_human_entity("thesysdev", "thesysdev", "thesysdev/openui"))
+        self.assertTrue(is_non_human_entity("nextlevelbuilder", "nextlevelbuilder"))
+        self.assertTrue(is_non_human_entity("Fermion Research", "fermion-research"))
+        self.assertFalse(is_non_human_entity("Daniel Caridi", "ddcaridi", "Kibu"))
+        self.assertFalse(is_non_human_entity("方正", "fangzheng-xunji", "训记"))
+
+        # UTM tracking query parameters are stripped while preserving real query IDs
+        self.assertEqual(
+            clean_public_https_url("https://www.producthunt.com/products/foo?utm_campaign=api&utm_source=ph"),
+            "https://www.producthunt.com/products/foo",
+        )
+        self.assertEqual(
+            clean_public_https_url("https://news.ycombinator.com/item?id=42999111&utm_source=x"),
+            "https://news.ycombinator.com/item?id=42999111",
+        )
 
     def test_watchlist_second_source_promotion_and_incremental_ledger_delta(self):
         now_w1 = datetime(2026, 12, 20, 20, 0, tzinfo=CN)
