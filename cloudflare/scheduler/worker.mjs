@@ -3,10 +3,12 @@ const site = 'ahaIndex2', sync = 'ahaIndexSync', collect = 'octopus'
 const tasks = [
   [collect, 'daily_sources.yml', [40], [16], { write: true }],
   [collect, 'deal_sources.yml', [17], [23], { write_supabase: true }],
+  [collect, 'shutdown_sources.yml', [37], [23], { write_supabase: true }, 'shutdowns'],
   [sync, 'free-resources.yml', [16], [1]],
   [sync, 'daily.yml', [0], [18], { scheduled: true }],
   [sync, 'daily-lifecycle.yml', [35], [10], { scheduled: true }],
   [sync, 'verify-daily-deals.yml', [27], [0, 11], { publish: true }],
+  [sync, 'verify-daily-shutdowns.yml', [47], [0, 11], {}, 'shutdowns'],
   [site, 'google-login-keys.yml', [13, 43], null],
   [site, 'https-expiry.yml', [47], [3, 15], { drill: false }],
   [site, 'people-avatars.yml', [30], [21], { dry_run: false }],
@@ -23,7 +25,7 @@ function due(slot) {
 
 const windowSeconds = 600
 
-async function dispatch(env, slot, [repo, file, , , inputs = {}], now, probe = false) {
+async function dispatch(env, slot, [repo, file, , , inputs = {}, gate = null], now, probe = false) {
   const { DB, GH_DISPATCH_TOKEN } = env
   if (!GH_DISPATCH_TOKEN) throw new Error('Missing GH_DISPATCH_TOKEN')
   const target = probe ? 'probe' : repo
@@ -31,11 +33,13 @@ async function dispatch(env, slot, [repo, file, , , inputs = {}], now, probe = f
   // refusals. A lost POST response does not prove GitHub rejected the run.
   const claim = await DB.prepare(`
     INSERT INTO dispatches(slot,repo,file,state)
-    SELECT ?,repo,?,'sending' FROM enabled WHERE repo=? AND since<=?
+    SELECT ?,repo,?,'sending' FROM enabled
+      WHERE repo=? AND since<=?
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM enabled WHERE repo=? AND since<=?))
     ON CONFLICT(slot,repo,file) DO UPDATE SET
       state='sending', attempts=attempts+1, updated=unixepoch(), retry_at=NULL
       WHERE state='limited' AND retry_at<=? AND attempts<3
-  `).bind(slot, file, target, slot, now).run()
+  `).bind(slot, file, target, slot, gate, gate, slot, now).run()
   if (!claim.meta.changes) return
 
   let state = 'unknown', status = null, runId = null, retryAt = null

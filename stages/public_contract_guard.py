@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from stages.deal_devices import device_offer
 from stages.deal_publication import safe_item
 from stages.deal_review import CN, instant
+from stages.shutdown_rules import VALID_CATEGORIES, parse_iso_date
 
 _FREE_URL_RE = re.compile(r"^https://[a-z0-9.-]+/[a-zA-Z0-9_./~-]+$")
 _FREE_ID_RE = re.compile(r"^[a-z0-9-]+$")
@@ -264,9 +265,118 @@ def validate_deals_catalog(
     return True, f"ok:{len(offers)}_offers"
 
 
+_SHUTDOWN_REQUIRED_STRINGS = (
+    "id",
+    "productName",
+    "category",
+    "categoryLabel",
+    "eventType",
+    "statusLabel",
+    "reason",
+    "migration",
+    "evidenceQuote",
+    "evidenceUrl",
+    "source",
+    "sourceKind",
+    "verification",
+    "reviewedAt",
+)
+_SHUTDOWN_BUCKETS = (
+    ("closedToday", "closed_today"),
+    ("announcedToday", "announced_today"),
+    ("upcomingSoon", "upcoming_soon"),
+)
+
+
+def validate_shutdowns_catalog(
+    catalog: object,
+    *,
+    now: datetime | str | None = None,
+) -> tuple[bool, str]:
+    if not isinstance(catalog, dict) or catalog.get("version") != 1:
+        return False, "invalid_catalog_version"
+    target_day = parse_iso_date(catalog.get("date"))
+    if target_day is None:
+        return False, "invalid_catalog_date"
+    if catalog.get("timezone") != "Asia/Shanghai":
+        return False, "invalid_timezone"
+    try:
+        checked_dt = instant(catalog.get("checkedAt") or "")
+        instant(catalog.get("collectedAt") or "")
+    except (ValueError, TypeError):
+        return False, "invalid_checked_at"
+    now_dt = instant(now) if isinstance(now, str) else (now or datetime.now(CN))
+    if checked_dt > now_dt + timedelta(minutes=5):
+        return False, "checked_at_in_future"
+
+    counts = catalog.get("counts")
+    if not isinstance(counts, dict):
+        return False, "missing_counts"
+
+    seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
+    total_verified = 0
+    for bucket_name, expected_event in _SHUTDOWN_BUCKETS:
+        items = catalog.get(bucket_name)
+        if not isinstance(items, list):
+            return False, f"bucket_not_list:{bucket_name}"
+        if counts.get(bucket_name) != len(items):
+            return False, f"count_mismatch:{bucket_name}"
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                return False, f"non_object_shutdown:{bucket_name}[{idx}]"
+            for key in _SHUTDOWN_REQUIRED_STRINGS:
+                val = item.get(key)
+                if not isinstance(val, str) or not val.strip():
+                    return False, f"missing_field:{bucket_name}[{idx}].{key}"
+            if item["category"] not in VALID_CATEGORIES:
+                return False, f"invalid_category:{item['id']}"
+            if item["eventType"] != expected_event:
+                return False, f"bucket_event_mismatch:{item['id']}"
+            if type(item.get("severity")) is not int or not (1 <= item["severity"] <= 100):
+                return False, f"invalid_severity:{item['id']}"
+            sources = item.get("sources")
+            if not isinstance(sources, list) or not sources or not all(isinstance(s, str) and s.strip() for s in sources):
+                return False, f"invalid_sources:{item['id']}"
+            if urlsplit(item["evidenceUrl"]).scheme != "https":
+                return False, f"non_https_evidence:{item['id']}"
+            eff = item.get("effectiveDate")
+            ann = item.get("announcedDate")
+            if eff is not None and parse_iso_date(eff) is None:
+                return False, f"invalid_effective_date:{item['id']}"
+            if ann is not None and parse_iso_date(ann) is None:
+                return False, f"invalid_announced_date:{item['id']}"
+            countdown = item.get("countdownDays")
+            if expected_event == "closed_today":
+                if eff != catalog["date"] or countdown != 0:
+                    return False, f"closed_today_date_mismatch:{item['id']}"
+            elif expected_event == "announced_today":
+                if ann != catalog["date"]:
+                    return False, f"announced_today_date_mismatch:{item['id']}"
+            elif expected_event == "upcoming_soon":
+                if type(countdown) is not int or countdown <= 0:
+                    return False, f"upcoming_countdown_invalid:{item['id']}"
+            if item["id"] in seen_ids:
+                return False, f"duplicate_shutdown_id:{item['id']}"
+            seen_ids.add(item["id"])
+            seen_urls.add(item["evidenceUrl"])
+            total_verified += 1
+
+    candidates = catalog.get("candidates")
+    if not isinstance(candidates, list):
+        return False, "candidates_not_list"
+    if counts.get("candidates") != len(candidates):
+        return False, "count_mismatch:candidates"
+    cand_ok, cand_reason = _validate_candidates(candidates, seen_ids, seen_urls, reject_devices=False)
+    if not cand_ok:
+        return False, cand_reason
+
+    return True, f"ok:{total_verified}_verified_{len(candidates)}_candidates"
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Validate public JSON snapshots against ahaIndex2 consumer contract")
-    parser.add_argument("--kind", choices=("free-resources", "deals"), required=True)
+    parser = argparse.ArgumentParser(description="Validate public JSON snapshots against consumer contracts")
+    parser.add_argument("--kind", choices=("free-resources", "deals", "shutdowns"), required=True)
     parser.add_argument("--catalog", type=Path, required=True)
     parser.add_argument("--providers", type=Path, default=None)
     parser.add_argument("--previous", type=Path, default=None)
@@ -291,12 +401,14 @@ def main(argv: list[str] | None = None) -> int:
             previous_catalog=previous,
             allow_shrink=args.allow_shrink,
         )
-    else:
+    elif args.kind == "deals":
         ok, detail = validate_deals_catalog(
             catalog,
             previous_catalog=previous,
             allow_shrink=args.allow_shrink,
         )
+    else:
+        ok, detail = validate_shutdowns_catalog(catalog)
 
     if not ok:
         print(f"[CONTRACT FAIL] {args.kind}: {detail}", file=sys.stderr)

@@ -8,16 +8,18 @@ Cloudflare Worker `amazingindex-scheduler` 使用一个 UTC Cron Trigger `* * * 
 | --- | --- | --- | --- |
 | octopus | daily_sources.yml | 00:40 | write=true |
 | octopus | deal_sources.yml | 07:17 | write_supabase=true |
+| octopus | shutdown_sources.yml | 07:37（需 D1 开启 `shutdowns`） | write_supabase=true |
 | ahaIndexSync | free-resources.yml | 09:16 | 默认，在 main 核验发布 |
 | ahaIndexSync | daily.yml | 02:00 | scheduled=true，等待采集完成后更新首页情报列表并触发构建 |
 | ahaIndexSync | daily-lifecycle.yml | 18:35 | scheduled=true，受 DAILY_LIFECYCLE=preview 控制，只预演 |
 | ahaIndexSync | verify-daily-deals.yml | 08:27、19:27 | publish=true，无指定日期 |
+| ahaIndexSync | verify-daily-shutdowns.yml | 08:47、19:47（需 D1 开启 `shutdowns`） | 默认（核验并生成每日报告，不写主站） |
 | ahaIndex2 | google-login-keys.yml | 每小时 13 分和 43 分 | 默认 |
 | ahaIndex2 | https-expiry.yml | 11:47、23:47 | drill=false |
 | ahaIndex2 | people-avatars.yml | 05:30 | dry_run=false |
 | ahaIndex2 | renew-https.yml | 10:17 | mode=auto |
 
-共 59 次计划派发（保留每日采集与首页情报生产，已暂停高频动态/运动照片任务）。未计入手动、push、repository_dispatch 和下游触发。原有 pipeline-done 会继续独立触发网站和证书任务。实际执行时间取决于 GitHub 排队情况。
+基础计划共 59 次日度派发（保留每日采集与首页情报生产，已暂停高频动态/运动照片任务）；在 D1 开启 `shutdowns` 门控后增加 3 次（共 62 次）。未计入手动、push、repository_dispatch 和下游触发。原有 pipeline-done 会继续独立触发网站和证书任务。实际执行时间取决于 GitHub 排队情况。
 
 ## 部署与切换
 
@@ -42,6 +44,8 @@ DELETE FROM enabled WHERE repo='probe';
 INSERT OR IGNORE INTO enabled VALUES ('octopus',unixepoch());
 INSERT OR IGNORE INTO enabled VALUES ('ahaIndexSync',unixepoch());
 INSERT OR IGNORE INTO enabled VALUES ('ahaIndex2',unixepoch());
+-- 按需开启「今日产品关闭」定时采集与核验（默认关闭）
+INSERT OR IGNORE INTO enabled VALUES ('shutdowns',unixepoch());
 ```
 
 ## 监控与恢复
