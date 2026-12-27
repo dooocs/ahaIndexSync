@@ -38,12 +38,15 @@ VALID_MATCH_MODES = frozenset(
         "exact",
         "same_family_nearest",
         "vendor_equivalent",
+        "legacy_or_small_model_only",
         "small_model_only",
         "byok_excluded",
         "paid_method_gated",
         "not_offered",
     }
 )
+
+BANNED_UNLIMITED_CLAIM_RE = re.compile(r"不限次|无限次|无限调用|无限制调用")
 VALID_PERIODS = frozenset({"per_day", "per_month", "one_off", "none"})
 VALID_KYC_GATES = frozenset(
     {
@@ -245,7 +248,7 @@ class LlmApiQuotaCalculator:
         if tpd is not None and tpd >= 0:
             caps.append(tpd // STANDARD_CALL_TOTAL_TOKENS)
         if not caps:
-            return "unlimited_rate_capped"
+            return "low_concurrency_throttled"
         return min(caps)
 
 
@@ -265,7 +268,7 @@ def compute_llm_barrel_level(
         return "L0"
     if constraints.max_concurrency is not None and constraints.max_concurrency <= 1:
         return "L0"
-    if metering.flash.match_mode == "small_model_only":
+    if metering.flash.match_mode in ("small_model_only", "legacy_or_small_model_only"):
         return "L0"
     if metering.flash.period == "one_off" and not metering.equivalent_note:
         return "L0"
@@ -288,11 +291,15 @@ def _compute_anchor(spec: dict[str, Any], benchmark_model: str) -> AnchorCallQuo
         raise ValueError(f"Invalid period: {period!r}")
     actual_model = spec.get("actual_model", benchmark_model)
 
-    if mode in ("byok_excluded", "paid_method_gated", "not_offered", "small_model_only") or (
-        mode == "vendor_equivalent" and "billing_mode" not in spec
-    ):
+    if mode in (
+        "byok_excluded",
+        "paid_method_gated",
+        "not_offered",
+        "small_model_only",
+        "legacy_or_small_model_only",
+    ) or (mode == "vendor_equivalent" and "billing_mode" not in spec):
         calls: int | str = 0
-        formula = spec.get("reason", "无主力同档免费额度")
+        formula = spec.get("reason", "无当代主力同档免费额度")
     else:
         billing = spec["billing_mode"]
         if billing == "per_call_points":
@@ -327,7 +334,9 @@ def _compute_anchor(spec: dict[str, Any], benchmark_model: str) -> AnchorCallQuo
         "one_off": "（一次性）",
         "none": "",
     }[period]
-    headline = spec.get("headline") or (f"{calls} 次{period_suffix}" if isinstance(calls, int) else f"不限次{period_suffix}")
+    headline = spec.get("headline") or (
+        f"{calls} 次{period_suffix}" if isinstance(calls, int) else f"动态限频{period_suffix}"
+    )
     return AnchorCallQuota(
         benchmark_model=benchmark_model,
         match_mode=mode,
@@ -393,10 +402,13 @@ class LlmApiDealAgent(BaseL2DealAgent):
         # 3. Deterministic quota conversion onto DeepSeek-V4.1-Flash-1214 & DeepSeek-V4-Pro
         flash_q = _compute_anchor(payload["flash_spec"], DEEPSEEK_FLASH_ANCHOR)
         pro_q = _compute_anchor(payload["pro_spec"], DEEPSEEK_PRO_ANCHOR)
+        eq_note = payload.get("equivalent_note", "")
+        if any(BANNED_UNLIMITED_CLAIM_RE.search(txt) for txt in (flash_q.headline, pro_q.headline, eq_note)):
+            return self._reject(payload, now, "banned_unlimited_claim")
         metering = LlmApiMeteringResult(
             flash=flash_q,
             pro=pro_q,
-            equivalent_note=payload.get("equivalent_note", ""),
+            equivalent_note=eq_note,
         )
 
         # 4. Validate 7-gate constraints and compute wooden-barrel capacity level
@@ -420,8 +432,8 @@ class LlmApiDealAgent(BaseL2DealAgent):
         effective_daily = int(
             payload.get(
                 "effective_daily_calls",
-                999
-                if flash_q.free_calls == "unlimited_rate_capped" and flash_q.period == "per_day"
+                200
+                if flash_q.free_calls == "low_concurrency_throttled" and flash_q.period == "per_day"
                 else flash_q.free_calls
                 if isinstance(flash_q.free_calls, int) and flash_q.period == "per_day"
                 else 0,

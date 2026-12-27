@@ -62,36 +62,68 @@ class TaxonomyAndLlmApiAgentTests(unittest.TestCase):
     def test_vendor_equivalent_and_small_model_only_modes(self):
         agent = get_specialist_agent("ai", "LLM API")
         now = datetime(2026, 12, 27, 20, 30, tzinfo=CN)
+        # Current-gen GLM-5.3-Flash is paid; legacy 30B GLM-4.7-Flash must NOT inflate Flash benchmark and must cap at L0
         zhipu = agent.evaluate(
             {
                 "provider_id": "bigmodel",
                 "provider_name": "智谱开放平台",
                 "market": "cn",
                 "flash_spec": {
-                    "match_mode": "vendor_equivalent",
-                    "actual_model": "GLM-4.7-Flash",
-                    "billing_mode": "rate_limited_free_model",
-                    "period": "per_day",
+                    "match_mode": "legacy_or_small_model_only",
+                    "actual_model": "GLM-4.7-Flash (30B 旧代)",
+                    "period": "none",
                 },
                 "pro_spec": {"match_mode": "not_offered", "period": "none"},
+                "effective_daily_calls": 500,
                 "constraints": {
-                    "headline_tags": ["免强制实名", "免每日签到", "V0 限并发"],
+                    "headline_tags": ["当代 GLM-5.3-Flash 收费", "旧款 30B 锁 V0 低并发"],
                     "kyc_gate": "cn_phone",
                     "claim_action": "auto_grant",
                     "expiry_policy": "never_expire",
-                    "max_concurrency": 5,
+                    "max_concurrency": 2,
                     "overage_risk": "hard_stop_429",
                     "network": "cn_direct",
                     "commercial_ok": True,
                 },
-                "proofs": [{"field": "pricing", "url": "https://docs.bigmodel.cn/cn/guide/start/pricing.md", "quote": "GLM-4.7-Flash 免费"}],
+                "proofs": [{"field": "pricing", "url": "https://docs.bigmodel.cn/cn/guide/start/pricing.md", "quote": "GLM-5.3-Flash"}],
             },
-            {"https://docs.bigmodel.cn/cn/guide/start/pricing.md": "文本模型 GLM-4.7-Flash 免费 200K 上下文"},
+            {"https://docs.bigmodel.cn/cn/guide/start/pricing.md": "GLM-5.3-Flash 1M 0.8 2.8；GLM-4.7-Flash 免费"},
             now,
         )
-        self.assertEqual(zhipu.barrel_level, "L1")
-        self.assertEqual(zhipu.metering["flash_quota"]["free_calls"], "unlimited_rate_capped")
+        self.assertEqual(zhipu.barrel_level, "L0")
+        self.assertEqual(zhipu.metering["flash_quota"]["free_calls"], 0)
         self.assertEqual(zhipu.metering["pro_quota"]["free_calls"], 0)
+
+        # Any deceptive "不限次" claim must be rejected outright
+        hype = agent.evaluate(
+            {
+                "provider_id": "hype",
+                "provider_name": "HypeCloud",
+                "market": "cn",
+                "flash_spec": {
+                    "match_mode": "vendor_equivalent",
+                    "actual_model": "Fake-Flash",
+                    "billing_mode": "rate_limited_free_model",
+                    "period": "per_day",
+                    "headline": "不限次 / 天",
+                },
+                "pro_spec": {"match_mode": "not_offered", "period": "none"},
+                "constraints": {
+                    "headline_tags": ["免绑卡"],
+                    "kyc_gate": "cn_phone",
+                    "claim_action": "auto_grant",
+                    "expiry_policy": "never_expire",
+                    "overage_risk": "hard_stop_429",
+                    "network": "cn_direct",
+                    "commercial_ok": True,
+                },
+                "proofs": [{"field": "p", "url": "https://example.com/pricing", "quote": "free"}],
+            },
+            {"https://example.com/pricing": "free"},
+            now,
+        )
+        self.assertEqual(hype.barrel_level, "rejected")
+        self.assertEqual(hype.metering["rejected_reason"], "banned_unlimited_claim")
 
         sf = agent.evaluate(
             {
