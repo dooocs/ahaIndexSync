@@ -159,3 +159,18 @@ test('shutdowns schedules stay paused until enabled in D1, then dispatch on Beij
     { repo: 'octopus', file: 'shutdown_sources.yml', inputs: { write_supabase: true } },
   ])
 })
+
+test('weekly-people workflow dispatches on Sunday 22:25 UTC (Monday 06:25 Beijing) only', async t => {
+  const { env, posts } = fixture(t)
+  const sundaySlot = Date.parse('2026-12-20T22:25Z')
+  Date.now.mock.mockImplementation(() => sundaySlot)
+  await trigger(env, sundaySlot)
+  assert.deepEqual(posts, [
+    { repo: 'ahaIndexSync', file: 'weekly-people.yml', inputs: { publish: true } },
+  ])
+
+  const mondaySlot = Date.parse('2026-12-21T22:25Z')
+  Date.now.mock.mockImplementation(() => mondaySlot)
+  await trigger(env, mondaySlot)
+  assert.equal(posts.length, 1)
+})

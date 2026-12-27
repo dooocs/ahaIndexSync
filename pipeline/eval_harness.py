@@ -26,9 +26,12 @@ from stages.deal_devices import device_offer
 from stages.free_discovery import extract as extract_free_signals, is_domestic_provider_url
 from stages.free_plans import Evidence, Plan
 from stages.free_resources import CN as FREE_CN, collect as collect_free_resources, compact as compact_free_doc
+from stages.people_agents import run_weekly_people_pipeline
+from stages.people_agents.sources import DeliverableProbeResult
 from stages.public_contract_guard import (
     validate_deals_catalog,
     validate_free_resources_catalog,
+    validate_people_weekly_catalog,
     validate_shutdowns_catalog,
 )
 from stages.quality_gates import evaluate_content_hygiene, sanitize_candidate_url
@@ -141,6 +144,12 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
                 inp["catalog"],
                 now=inp["now"],
             )
+        elif kind == "people-weekly":
+            ok, reason = validate_people_weekly_catalog(
+                inp["catalog"],
+                now=inp["now"],
+                previous_catalog=inp.get("previous_catalog"),
+            )
         else:
             raise ValueError(f"Unknown public_catalog_contract kind: {kind!r}")
         if ok != exp["valid"]:
@@ -204,6 +213,60 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
                 if req_tag not in envelope.constraints["headline_tags"]:
                     return False, f"missing required constraint tag {req_tag!r} in {envelope.constraints['headline_tags']}"
         return True, f"route={route}, level={envelope.barrel_level}"
+
+    if cat == "people_weekly_agent_pipeline":
+        from stages.deal_review import instant
+
+        probe_table = inp.get("probes") or {}
+
+        def _fake_probe(url: str) -> DeliverableProbeResult:
+            spec = probe_table.get(url)
+            if spec is None:
+                return DeliverableProbeResult(
+                    url=url,
+                    reachable=True,
+                    status_code=200,
+                    hijacked_or_parked=False,
+                    snippet="Verified live product page delivering independent developer tooling.",
+                )
+            return DeliverableProbeResult(
+                url=url,
+                reachable=bool(spec.get("reachable", False)),
+                status_code=int(spec.get("status_code", 200 if spec.get("reachable") else 404)),
+                hijacked_or_parked=bool(spec.get("hijacked_or_parked", False)),
+                snippet=str(spec.get("snippet", "")),
+                error=str(spec.get("error", "")),
+            )
+
+        now_dt = instant(inp["now"])
+        catalog, decisions = run_weekly_people_pipeline(
+            observations=inp["observations"],
+            previous_catalog=inp["previous_catalog"],
+            now_dt=now_dt,
+            probe_fn=_fake_probe,
+            heartbeat_urls=inp.get("heartbeat_urls"),
+            use_llm=False,
+        )
+        contract_ok, contract_reason = validate_people_weekly_catalog(catalog, now=now_dt)
+        if not contract_ok:
+            return False, f"generated catalog failed contract guard: {contract_reason}"
+
+        if "promoted" in exp and decisions["promoted"] != exp["promoted"]:
+            return False, f"expected promoted={exp['promoted']}, got {decisions['promoted']}"
+        if "evicted_slugs" in exp and catalog["evictedSlugs"] != exp["evicted_slugs"]:
+            return False, f"expected evictedSlugs={exp['evicted_slugs']}, got {catalog['evictedSlugs']}"
+        if "watchlist_slugs" in exp:
+            actual_watch = [w["slug"] for w in catalog["watchlist"]]
+            if actual_watch != exp["watchlist_slugs"]:
+                return False, f"expected watchlist={exp['watchlist_slugs']}, got {actual_watch}"
+        for slug, tag_checks in (exp.get("expected_tags") or {}).items():
+            actual_tags = catalog["tagsBySlug"].get(slug)
+            if not actual_tags:
+                return False, f"missing expected slug in tagsBySlug: {slug}"
+            for k, v in tag_checks.items():
+                if actual_tags.get(k) != v:
+                    return False, f"tag mismatch for {slug}.{k}: expected {v!r}, got {actual_tags.get(k)!r}"
+        return True, f"promoted={decisions['promoted']}, active={decisions['activeCount']}"
 
     raise ValueError(f"Unknown eval category: {cat!r}")
 

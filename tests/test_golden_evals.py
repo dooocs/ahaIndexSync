@@ -22,6 +22,7 @@ class GoldenEvalTests(unittest.TestCase):
                 "public_catalog_contract",
                 "free_eligibility_judgment",
                 "llm_api_agent_verification",
+                "people_weekly_agent_pipeline",
             },
         )
 

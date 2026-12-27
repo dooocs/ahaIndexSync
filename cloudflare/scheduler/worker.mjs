@@ -9,6 +9,7 @@ const tasks = [
   [sync, 'daily-lifecycle.yml', [35], [10], { scheduled: true }],
   [sync, 'verify-daily-deals.yml', [27], [0, 11], { publish: true }],
   [sync, 'verify-daily-shutdowns.yml', [47], [0, 11], {}, 'shutdowns'],
+  [sync, 'weekly-people.yml', [25], [22], { publish: true }, null, [0]],
   [site, 'google-login-keys.yml', [13, 43], null],
   [site, 'https-expiry.yml', [47], [3, 15], { drill: false }],
   [site, 'people-avatars.yml', [30], [21], { dry_run: false }],
@@ -19,8 +20,10 @@ const tasks = [
 // D1 gives it a single slot. No dynamic targets, inputs or HTTP handler.
 function due(slot) {
   const date = new Date(slot * 1000)
-  return tasks.filter(([, , minutes, hours]) =>
-    minutes.includes(date.getUTCMinutes()) && (!hours || hours.includes(date.getUTCHours())))
+  return tasks.filter(([, , minutes, hours, , , days]) =>
+    minutes.includes(date.getUTCMinutes()) &&
+    (!hours || hours.includes(date.getUTCHours())) &&
+    (!days || days.includes(date.getUTCDay())))
 }
 
 const windowSeconds = 600

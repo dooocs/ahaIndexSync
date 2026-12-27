@@ -11,6 +11,7 @@ from stages.public_contract_guard import (
     main as guard_cli_main,
     validate_deals_catalog,
     validate_free_resources_catalog,
+    validate_people_weekly_catalog,
 )
 
 
@@ -101,6 +102,14 @@ class PublicContractGuardTests(unittest.TestCase):
                 deals_cat, now=checked_dt + timedelta(minutes=1)
             )
             self.assertTrue(ok, f"Live deals.json failed contract guard: {detail}")
+        people_path = sibling_data / "people-weekly.json"
+        if people_path.is_file():
+            people_cat = json.loads(people_path.read_text(encoding="utf-8"))
+            checked_dt = instant(people_cat["checkedAt"])
+            ok, detail = validate_people_weekly_catalog(
+                people_cat, now=checked_dt + timedelta(minutes=1)
+            )
+            self.assertTrue(ok, f"Live people-weekly.json failed contract guard: {detail}")
 
 
 if __name__ == "__main__":
