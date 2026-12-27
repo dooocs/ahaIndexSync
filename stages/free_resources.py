@@ -199,12 +199,17 @@ def follow(root):
 
 
 def record(plan, now):
+    needs_realname = (
+        ("实名" in plan.need or "个人认证" in plan.need)
+        and "免实名" not in plan.need
+        and "免强制实名" not in plan.need
+    )
     return dict(id=plan.id, group=plan.group, name=plan.name, use=plan.use, amount=plan.amount,
                 unit=plan.unit, cycle=plan.cycle, limit=plan.limit, need=plan.need,
                 main=plan.main, risk=plan.risk, region=plan.region, steps=list(plan.steps),
                 warning=plan.warning, url=plan.terms.url, evidence=plan.access.url,
                 identity=plan.identity.url, access=("filing" if "备案" in plan.need else
-                    "identity" if "实名" in plan.need or "个人认证" in plan.need else "account"), scope="CN-mainland", verification="official-terms",
+                    "identity" if needs_realname else "account"), scope="CN-mainland", verification="official-terms",
                 reviewedAt=now.isoformat(), validUntil=(now+TTL).isoformat())
 
 

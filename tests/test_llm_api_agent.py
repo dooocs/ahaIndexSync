@@ -59,6 +59,66 @@ class TaxonomyAndLlmApiAgentTests(unittest.TestCase):
         # 5. Rate limits: Groq 100 RPD & 200K TPD -> min(100, 40) = 40 standard full-context calls/day
         self.assertEqual(LlmApiQuotaCalculator.from_rate_limits(rpd=100, tpd=200_000), 40)
 
+    def test_vendor_equivalent_and_small_model_only_modes(self):
+        agent = get_specialist_agent("ai", "LLM API")
+        now = datetime(2026, 12, 27, 20, 30, tzinfo=CN)
+        zhipu = agent.evaluate(
+            {
+                "provider_id": "bigmodel",
+                "provider_name": "智谱开放平台",
+                "market": "cn",
+                "flash_spec": {
+                    "match_mode": "vendor_equivalent",
+                    "actual_model": "GLM-4.7-Flash",
+                    "billing_mode": "rate_limited_free_model",
+                    "period": "per_day",
+                },
+                "pro_spec": {"match_mode": "not_offered", "period": "none"},
+                "constraints": {
+                    "headline_tags": ["免强制实名", "免每日签到", "V0 限并发"],
+                    "kyc_gate": "cn_phone",
+                    "claim_action": "auto_grant",
+                    "expiry_policy": "never_expire",
+                    "max_concurrency": 5,
+                    "overage_risk": "hard_stop_429",
+                    "network": "cn_direct",
+                    "commercial_ok": True,
+                },
+                "proofs": [{"field": "pricing", "url": "https://docs.bigmodel.cn/cn/guide/start/pricing.md", "quote": "GLM-4.7-Flash 免费"}],
+            },
+            {"https://docs.bigmodel.cn/cn/guide/start/pricing.md": "文本模型 GLM-4.7-Flash 免费 200K 上下文"},
+            now,
+        )
+        self.assertEqual(zhipu.barrel_level, "L1")
+        self.assertEqual(zhipu.metering["flash_quota"]["free_calls"], "unlimited_rate_capped")
+        self.assertEqual(zhipu.metering["pro_quota"]["free_calls"], 0)
+
+        sf = agent.evaluate(
+            {
+                "provider_id": "siliconflow",
+                "provider_name": "硅基流动",
+                "market": "cn",
+                "flash_spec": {"match_mode": "small_model_only", "actual_model": "GLM-Z1-9B-0414", "period": "none"},
+                "pro_spec": {"match_mode": "not_offered", "period": "none"},
+                "effective_daily_calls": 500,
+                "constraints": {
+                    "headline_tags": ["必须支付宝个人实名", "仅 9B 小模型免费"],
+                    "kyc_gate": "platform_realname",
+                    "claim_action": "auto_grant",
+                    "expiry_policy": "never_expire",
+                    "rpm": 1000,
+                    "overage_risk": "hard_stop_429",
+                    "network": "cn_direct",
+                    "commercial_ok": True,
+                },
+                "proofs": [{"field": "pricing", "url": "https://www.siliconflow.cn/pricing", "quote": "GLM-Z1-9B-0414 免费"}],
+            },
+            {"https://www.siliconflow.cn/pricing": "GLM-Z1-9B-0414 免费；DeepSeek-V4.1-Flash 输入 2 元 输出 8 元"},
+            now,
+        )
+        self.assertEqual(sf.barrel_level, "L0")
+        self.assertEqual(sf.metering["flash_quota"]["free_calls"], 0)
+
     def test_weekly_cadence_trigger(self):
         now = datetime(2026, 12, 27, 19, 30, tzinfo=CN)
         self.assertEqual(
