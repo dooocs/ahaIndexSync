@@ -60,7 +60,8 @@ TRIVIAL_HABIT_RE = re.compile(
     r"^(?:早起打卡第\s*\d+\s*天|今日喝水打卡|省咖啡钱小妙招|通勤地铁抢座技巧)$",
     re.I,
 )
-CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+TITLE_PREFIX_CLEAN_RE = re.compile(r"^(?:Show\s+HN|Launch\s+HN|Tell\s+HN|Ask\s+HN)\s*[:：\-–—]\s*", re.I)
+META_LEAK_COPY_RE = re.compile(r"证据池|原文证据|尚未在原文中成文|静态资源清单|未提供更多|无法核实")
 URL_EXTRACT_RE = re.compile(r"https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}(?:/[^\s\"'<>)\]]*)?")
 X_URL_HANDLE_RE = re.compile(r"https?://(?:www\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{2,15})(?:[/?#]|$)", re.I)
 X_EXPLICIT_HANDLE_RE = re.compile(r"(?:\bX\s*@|\btwitter\s*@|@)([A-Za-z0-9_]{2,15})\b", re.I)
@@ -231,6 +232,18 @@ AGGREGATOR_HOSTS = frozenset(
 )
 
 
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def extract_clean_work_name(title: str) -> str:
+    """Strips community post prefixes ('Show HN: ') before extracting the product/work name."""
+    cleaned = TITLE_PREFIX_CLEAN_RE.sub("", (title or "").strip()).strip()
+    if not cleaned:
+        return ""
+    # Split on subtitle separators (` – `, ` — `, `: `, ` - `)
+    parts = re.split(r"\s+[–—\-]\s+|[:：]\s+", cleaned, maxsplit=1)
+    candidate = parts[0].strip()
+    return (candidate or cleaned)[:48].strip()
 def _host_of(url: str) -> str:
     return (urlsplit(url).hostname or "").lower().removeprefix("www.")
 
@@ -399,7 +412,7 @@ class PersonScoutAgent:
                     continue
 
             if not work_name:
-                work_name = title.split(":")[0].split("–")[0].split("—")[0].strip()[:48]
+                work_name = extract_clean_work_name(title)
 
             slug_seed = x_handle or gh_handle or (primary_domain.split(".")[0] if primary_domain else "") or author_name
             if is_non_human_entity(author_name, _slugify(slug_seed), work_name):
@@ -516,7 +529,16 @@ class PersonVerifierAgent:
 
         # Extract a contiguous verbatim evidence quote (>= 8 non-space chars)
         full_pool = "\n".join(lead.evidence_texts.values())
-        sentences = [s.strip() for s in re.split(r"[\n。！？!?]", full_pool) if len(re.sub(r"\s+", "", s)) >= 8]
+        # Reject bare asset manifests or ultra-thin link-only stubs without product prose or revenue metrics
+        prose_chars = len(re.sub(r"https?://\S+|[^A-Za-z\u4e00-\u9fff]+", "", full_pool))
+        if prose_chars < 45 and not float(lead.metrics.get("mrr") or 0):
+            return VerificationOutcome(False, True, False, "insufficient_substantive_prose", distinct_hosts, probe=probe)
+
+        sentences = [
+            s.strip()
+            for s in re.split(r"[\n。！？!?]", full_pool)
+            if len(re.sub(r"\s+", "", s)) >= 8 and not re.search(r"\.(?:js|css|woff2?|png|svg)\b", s, re.I)
+        ]
         quote = sentences[0][:80] if sentences else ""
         if not verify_verbatim_quote(quote, full_pool):
             return VerificationOutcome(False, True, False, "missing_verbatim_evidence", distinct_hosts, probe=probe)
@@ -657,6 +679,9 @@ class PersonDossierWriterAgent:
         )
         payload = call_llm_raw(prompt, model=model, base_url=base_url, api_key=api_key, timeout=60)
         if not isinstance(payload, dict):
+            return base_dossier
+        serialized = json.dumps(payload, ensure_ascii=False)
+        if META_LEAK_COPY_RE.search(serialized):
             return base_dossier
         llm_quote = str(payload.get("verbatim_quote") or "").strip()
         if not verify_verbatim_quote(llm_quote, evidence_pool):
@@ -913,11 +938,17 @@ class WeeklyLifecycleCurator:
         updated_slugs: list[str] = []
         newly_evicted: list[dict[str, str]] = []
 
-        # 0. Self-healing hygiene pass: purge any non-human org/repo dynamic dossiers from prior snapshots
+        # 0. Self-healing hygiene pass: purge any non-human org/repo or meta-leak dynamic dossiers from prior snapshots
         for dslug, ddoc in list(existing_dynamic_dossiers.items()):
             if dslug in baseline_dossier_slugs:
                 continue
-            if is_non_human_entity(str(ddoc.get("name") or ""), dslug, str(ddoc.get("cardWorks") or "")):
+            cworks = str(ddoc.get("cardWorks") or "").strip()
+            headline_blob = f"{ddoc.get('headline', '')} {ddoc.get('cardSummary', '')}"
+            if (
+                is_non_human_entity(str(ddoc.get("name") or ""), dslug, cworks)
+                or cworks.lower() in ("show hn", "ask hn", "launch hn")
+                or META_LEAK_COPY_RE.search(headline_blob)
+            ):
                 existing_dynamic_dossiers.pop(dslug, None)
                 tags_by_slug.pop(dslug, None)
                 evicted_slugs.discard(dslug)
@@ -997,6 +1028,7 @@ class WeeklyLifecycleCurator:
             and isinstance(w.get("slug"), str)
             and w["slug"] not in tags_by_slug
             and not is_non_human_entity(str(w.get("name") or ""), w["slug"])
+            and not str(w.get("sourceUrl") or "").startswith("https://github.com/")
         ]
         watch_by_slug: dict[str, dict[str, Any]] = {w["slug"]: w for w in prior_watch}
         for w in watchlisted_leads:

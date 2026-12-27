@@ -24,8 +24,9 @@ from stages.people_agents import (
     validate_person_dossier,
     validate_tag_bundle,
 )
-from stages.people_agents.agents import CN, is_non_human_entity
+from stages.people_agents.agents import CN, extract_clean_work_name, is_non_human_entity
 from stages.people_agents.schema import clean_public_https_url
+from stages.people_agents.sources import _extract_readable_html_snippet
 from stages.people_agents.sources import (
     DeliverableProbeResult,
     parse_rss_items,
@@ -122,6 +123,14 @@ class PeopleWeeklyAgentsTests(unittest.TestCase):
             clean_public_https_url("https://news.ycombinator.com/item?id=42999111&utm_source=x"),
             "https://news.ycombinator.com/item?id=42999111",
         )
+        self.assertEqual(
+            extract_clean_work_name("Show HN: Microsprite – Free online pixel sprite editor"),
+            "Microsprite",
+        )
+        html_doc = '<html><head><title>Microsprite</title><meta name="description" content="Pixel sprite editor for indie devs"><script>const x = "bundle.js";</script></head><body>Draw frames fast.</body></html>'
+        snippet = _extract_readable_html_snippet(html_doc)
+        self.assertIn("Pixel sprite editor", snippet)
+        self.assertNotIn("bundle.js", snippet)
 
     def test_watchlist_second_source_promotion_and_incremental_ledger_delta(self):
         now_w1 = datetime(2026, 12, 20, 20, 0, tzinfo=CN)
