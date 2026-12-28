@@ -214,6 +214,25 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
                     return False, f"missing required constraint tag {req_tag!r} in {envelope.constraints['headline_tags']}"
         return True, f"route={route}, level={envelope.barrel_level}"
 
+    if cat == "domestic_specialist_agent_verification":
+        from datetime import datetime
+        route = classify_demand_route(inp["candidate"])
+        if tuple(exp["route"]) != route:
+            return False, f"expected route={tuple(exp['route'])}, got {route}"
+        agent = get_specialist_agent(*route)
+        if agent is None or agent.agent_id != exp["agent_id"]:
+            return False, f"expected agent_id={exp['agent_id']}, got {getattr(agent, 'agent_id', None)}"
+        envelope = agent.evaluate(
+            inp["payload"],
+            inp["docs"],
+            datetime(2026, 12, 28, 23, 50, tzinfo=FREE_CN),
+        )
+        if envelope.barrel_level != exp["barrel_level"]:
+            return False, f"expected barrel_level={exp['barrel_level']!r}, got {envelope.barrel_level!r} ({envelope.metering})"
+        if "rejected_reason" in exp and envelope.metering.get("rejected_reason") != exp["rejected_reason"]:
+            return False, f"expected rejected_reason={exp['rejected_reason']!r}, got {envelope.metering.get('rejected_reason')!r}"
+        return True, f"route={route}, agent={agent.agent_id}, level={envelope.barrel_level}"
+
     if cat == "people_weekly_agent_pipeline":
         from stages.deal_review import instant
 

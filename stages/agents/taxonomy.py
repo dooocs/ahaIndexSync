@@ -144,15 +144,15 @@ def classify_demand_route(item: dict[str, Any]) -> tuple[str, str]:
 
     # 4.1 Supabase & all-in-one BaaS
     if re.search(
-        r"\bsupabase\b|\bappwrite\b|\bfirebase\b|\bpocketbase\b|\bconvex\b|\bnhost\b|\bmemfire\b|back4app|backendless|leancloud|\bparaio\b|\bparse\b",
+        r"\bsupabase\b|\bappwrite\b|\bfirebase\b|\bpocketbase\b|\bconvex\b|\bnhost\b|\bmemfire\b|back4app|backendless|leancloud|\bparaio\b|\bparse\b|\bcloudbase\b|云开发",
         text,
         re.I,
     ):
         return ("storage", "Supabase / BaaS")
 
     # Cloud/ops monitoring & status pages (must precede broad AI keyword matches so status APIs like Prismix don't leak into LLM API)
-    if use in ("监控告警", "网站监控", "前端监控", "日志分析", "短信告警", "运维智能体") or re.search(
-        r"\bsentry\b|datadog|new relic|grafana|uptimerobot|cloudwatch|pagerduty|openagent|prismix",
+    if use in ("监控告警", "网站监控", "前端监控", "日志分析", "短信告警", "运维智能体", "可观测监控") or re.search(
+        r"\bsentry\b|datadog|new relic|grafana|uptimerobot|cloudwatch|pagerduty|openagent|prismix|\barms\b|可观测",
         head,
         re.I,
     ):
@@ -200,7 +200,7 @@ def classify_demand_route(item: dict[str, Any]) -> tuple[str, str]:
         return ("ai", "其他 AI 能力")
 
     # 2. 抓取与搜索
-    if use == "联网搜索" or re.search(r"tavily|serper|\bexa\b|algolia|cognitive search|typesense|meilisearch", text, re.I):
+    if use == "联网搜索" or re.search(r"tavily|serper|\bexa\b|algolia|cognitive search|typesense|meilisearch|百度搜索|web search|千帆.*搜索", text, re.I):
         return ("data", "AI 联网搜索")
     if use == "网页检索" or re.search(
         r"firecrawl|apify|scraping|scraper|\bcrawl\b|\bzyte\b|scrapinghub|browserless|microlink|browse ai|\bjina\b",
@@ -210,6 +210,18 @@ def classify_demand_route(item: dict[str, Any]) -> tuple[str, str]:
         return ("data", "网页抓取")
     if use == "数据接口":
         return ("data", "垂直基础数据")
+
+    # Container registries & domestic CI/CD must route to ops / 代码与 CI 构建 before generic hosting checks
+    if use in ("容器镜像", "镜像托管", "研发协作", "持续集成", "代码托管") or re.search(
+        r"\bcnb\b|云原生构建|codearts|容器镜像|\bacr\b|\btcr\b|云效",
+        head,
+        re.I,
+    ):
+        return ("ops", "代码与 CI 构建")
+
+    # KV storage (must precede EdgeOne Pages check)
+    if use == "KV 存储" or re.search(r"edgeone\s*kv|kv\s*存储", head, re.I):
+        return ("storage", "Redis / KV 缓存")
 
     # 3. 托管与服务器
     if (
@@ -240,8 +252,8 @@ def classify_demand_route(item: dict[str, Any]) -> tuple[str, str]:
         return ("compute", "独立云服务器 ECS")
 
     # 4. 存储与数据库
-    if use in ("云存储", "图片处理") or re.search(
-        r"cloudflare r2|backblaze|\bs3\b|azure storage|cloud storage|数据万象|cloudinary|imagekit|uploadcare",
+    if use in ("云存储", "对象存储", "图片处理") or re.search(
+        r"cloudflare r2|backblaze|\bs3\b|\bs4\b|azure storage|cloud storage|数据万象|cloudinary|imagekit|uploadcare|bitiful|缤纷云|qiniu|七牛|\bkodo\b|dogecloud|多吉云",
         text,
         re.I,
     ):
@@ -249,7 +261,7 @@ def classify_demand_route(item: dict[str, Any]) -> tuple[str, str]:
     if re.search(r"\bupstash\b|\bredis\b|memcached|\bsqs\b|rabbitmq|\bkafka\b|\bpusher\b|\bpubnub\b|getstream|simperium", text, re.I):
         return ("storage", "Redis / KV 缓存")
     if use == "数据库" or re.search(
-        r"\bneon\b|planetscale|mongodb|dynamodb|cosmos db|cockroach|turso|\bd1\b|tidb|airtable|tinybird|firestore",
+        r"\bneon\b|planetscale|mongodb|dynamodb|cosmos db|cockroach|turso|\bd1\b|tidb|airtable|tinybird|firestore|\bsqlpub\b|\bmysql\b",
         text,
         re.I,
     ):
@@ -259,13 +271,13 @@ def classify_demand_route(item: dict[str, Any]) -> tuple[str, str]:
     if re.search(r"\bsms\b|短信|twilio|vonage|nexmo|plivo|textbelt|sinch|infobip|telnyx|messagebird", text, re.I):
         return ("reach", "手机短信验证码")
     if use in ("邮件服务", "邮件发送", "消息服务") or re.search(
-        r"\bresend\b|\bbrevo\b|mailjet|mailtrap|sendgrid|postmark|mailgun|aws ses|onesignal",
+        r"\bresend\b|\bbrevo\b|sendcloud|mailjet|mailtrap|sendgrid|postmark|mailgun|aws ses|onesignal",
         text,
         re.I,
     ):
         return ("reach", "邮件发送")
     if use == "身份管理" or re.search(
-        r"\bclerk\b|\bauth0\b|\bokta\b|active directory|\blogto\b|workos|stytch|kinde|1password|\bvault\b",
+        r"\bclerk\b|\bauth0\b|\bokta\b|active directory|\blogto\b|workos|stytch|kinde|1password|\bvault\b|\bauthing\b|\bidaas\b|\beiam\b",
         text,
         re.I,
     ):
