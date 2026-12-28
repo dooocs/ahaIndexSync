@@ -50,6 +50,7 @@ CN_PROVIDER_DOMAINS = (
     "aliyun.com", "tencent.com", "qcloud.com", "myqcloud.com", "huaweicloud.com",
     "baidu.com", "amap.com", "qweather.com", "volcengine.com", "gitee.com",
     "deepseek.com", "siliconflow.cn", "bigmodel.cn", "modelscope.cn", "feishu.cn", "xfyun.cn",
+    "bitiful.com", "qiniu.com", "cnb.cool", "sqlpub.com", "sendcloud.net", "authing.cn", "edgeone.ai",
 )
 
 
