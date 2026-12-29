@@ -24,13 +24,13 @@ permissions:
 
 concurrency:
   group: backfill-content-digest
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   backfill:
     if: github.repository == 'dooocs/ahaIndexSync' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,14 +60,27 @@ jobs:
           [[ "$SUPABASE_URL" == "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net" ]]
           [[ -n "$SUPABASE_SERVICE_ROLE_KEY" ]]
           [[ -n "$DEEPSEEK_API_KEY" ]]
-          args=()
+          args=(--timeout 240)
           if [[ -n "$TARGET_DATE" ]]; then
             args+=(--date "$TARGET_DATE")
           fi
           if [[ "$FORCE_RECOMPUTE" == "true" ]]; then
             args+=(--force)
           fi
-          python -m pipeline.backfill_content_digest "${args[@]}"
+          python -u -m pipeline.backfill_content_digest "${args[@]}" 2>&1 | tee backfill.log
+
+      - name: Surface backfill summary annotation
+        if: ${{ always() }}
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("backfill.log")
+          if p.exists():
+              lines = p.read_text(errors="replace").splitlines()[-40:]
+              msg = "\n".join(ln[:300] for ln in lines)[:3200]
+              esc = msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::notice title=backfill log::{esc}")
+          PY
 
       - name: Trigger ahaIndex2 rebuild if requested
         if: ${{ inputs.trigger_deploy == true }}

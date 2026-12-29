@@ -94,6 +94,8 @@ def clean_body_for_llm(text: str | None, max_chars: int = 3500) -> str:
     """剥离 GitHub README / HTML 顶部的徽章墙与空布局标签，保留真正的技术正文与代码参数。"""
     if not text:
         return ""
+    if max_chars > 0 and len(text) > max_chars * 8:
+        text = text[: max_chars * 8]
     cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
     cleaned = _HTML_COMMENT_RE.sub("", cleaned)
     cleaned = _PICTURE_BLOCK_RE.sub("", cleaned)
