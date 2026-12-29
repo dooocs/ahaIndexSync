@@ -35,6 +35,8 @@ class ContentDigestEnricher(BaseEnricher):
 
     def preload(self, items: list[dict[str, Any]], snapshot_date: str) -> None:
         self._body_cache = {}
+        if not self.api_key:
+            return
         item_ids = [
             str(it.get("item_id") or it.get("processed_item_id") or "")
             for it in items
@@ -88,6 +90,8 @@ class ContentDigestEnricher(BaseEnricher):
         )
 
     def run(self, item: dict[str, Any]) -> EnrichmentResult | None:
+        if not self.api_key:
+            return None
         item_id = str(item.get("item_id") or item.get("processed_item_id") or "")
         raw_body = self._body_cache.get(item_id, "")
         inputs = extract_digest_inputs(item, raw_body)

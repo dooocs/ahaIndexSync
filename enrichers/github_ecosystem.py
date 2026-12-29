@@ -27,6 +27,8 @@ class GithubEcosystemEnricher(BaseEnricher):
 
     def preload(self, items: list[dict], snapshot_date: str) -> None:
         self._readme_cache = {}
+        if not self.api_key or not self.config.get_prompt("enrich_github_ecosystem"):
+            return
         repo_ids = [
             str(it["item_id"])
             for it in items
