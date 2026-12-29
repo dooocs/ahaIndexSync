@@ -1,0 +1,87 @@
+name: Backfill Edition Content Digest
+
+on:
+  workflow_dispatch:
+    inputs:
+      snapshot_date:
+        description: '目标期数日期（YYYY-MM-DD，留空默认回填最新一期首页情报）'
+        required: false
+        type: string
+        default: ''
+      force:
+        description: '是否强制重算已存在 content_digest 的条目'
+        required: false
+        type: boolean
+        default: false
+      trigger_deploy:
+        description: '回填完成后是否触发 ahaIndex2 重新构建发布'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backfill-content-digest
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    if: github.repository == 'dooocs/ahaIndexSync' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install --quiet -r requirements.txt
+
+      - name: Run unit tests
+        run: python -m unittest tests.test_content_digest -v
+
+      - name: Backfill content_digest for edition
+        env:
+          TZ: Asia/Shanghai
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          TARGET_DATE: ${{ inputs.snapshot_date }}
+          FORCE_RECOMPUTE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          [[ "$SUPABASE_URL" == "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net" ]]
+          [[ -n "$SUPABASE_SERVICE_ROLE_KEY" ]]
+          [[ -n "$DEEPSEEK_API_KEY" ]]
+          args=()
+          if [[ -n "$TARGET_DATE" ]]; then
+            args+=(--date "$TARGET_DATE")
+          fi
+          if [[ "$FORCE_RECOMPUTE" == "true" ]]; then
+            args+=(--force)
+          fi
+          python -m pipeline.backfill_content_digest "${args[@]}"
+
+      - name: Trigger ahaIndex2 rebuild if requested
+        if: ${{ inputs.trigger_deploy == true }}
+        run: |
+          set -euo pipefail
+          code=$(
+            curl -s -o /dev/null -w "%{http_code}" \
+              -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${{ secrets.GH_PAT }}" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY_OWNER}/ahaIndex2/dispatches" \
+              -d '{"event_type":"pipeline-done"}'
+          )
+          if [[ "$code" != "204" ]]; then
+            echo "::error::Failed to trigger ahaIndex2 dispatch (HTTP ${code})"
+            exit 1
+          fi

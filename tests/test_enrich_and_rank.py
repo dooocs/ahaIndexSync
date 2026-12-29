@@ -10,7 +10,10 @@ from stages.rank import _format_enrichment_hint, run_rank
 class EnrichAndRankTests(unittest.TestCase):
     def test_registry_keeps_only_active_enrichers(self):
         names = [cls.name for cls in list_enrichers()]
-        self.assertEqual(names, ["hn_comments", "v2ex_discussion", "github_ecosystem", "web_search"])
+        self.assertEqual(
+            names,
+            ["hn_comments", "v2ex_discussion", "content_digest", "github_ecosystem", "web_search"],
+        )
 
     def test_run_enrich_writes_item_enrichments_without_subject_tables(self):
         sb = MagicMock()

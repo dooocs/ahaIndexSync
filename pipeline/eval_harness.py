@@ -290,6 +290,41 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
                 return False, f"expected non-human/disqualified slug {absent!r} to be absent from catalog"
         return True, f"promoted={decisions['promoted']}, active={decisions['activeCount']}"
 
+    if cat == "content_digest_reconstruction":
+        from enrichers._utils import clean_body_for_llm
+        from stages.content_digest_rules import sanitize_content_digest
+
+        if inp.get("mode") == "clean_body":
+            cleaned = clean_body_for_llm(inp.get("raw_body", ""), max_chars=int(inp.get("max_chars", 3500)))
+            for sub in exp.get("must_contain") or ():
+                if sub not in cleaned:
+                    return False, f"expected {sub!r} in cleaned body ({cleaned[:120]!r})"
+            for sub in exp.get("must_not_contain") or ():
+                if sub in cleaned:
+                    return False, f"expected {sub!r} to be stripped from cleaned body"
+            return True, f"cleaned_len={len(cleaned)}"
+
+        sanitized = sanitize_content_digest(
+            inp.get("raw_ai"),
+            primary_body=inp.get("primary_body", ""),
+            title=inp.get("title", ""),
+            has_comments=bool(inp.get("has_comments", False)),
+        )
+        if exp.get("is_none"):
+            return (sanitized is None, f"sanitized={sanitized!r}")
+        if sanitized is None:
+            return False, "expected non-None sanitized digest, got None"
+        if sanitized["source_fidelity"] != exp["source_fidelity"]:
+            return False, f"expected fidelity={exp['source_fidelity']!r}, got {sanitized['source_fidelity']!r}"
+        if "key_points_count" in exp and len(sanitized["key_points"]) != exp["key_points_count"]:
+            return False, f"expected {exp['key_points_count']} key_points, got {len(sanitized['key_points'])}"
+        if "reply_highlights_count" in exp and len(sanitized["reply_highlights"]) != exp["reply_highlights_count"]:
+            return False, f"expected {exp['reply_highlights_count']} reply_highlights, got {len(sanitized['reply_highlights'])}"
+        for sub in exp.get("overview_must_not_contain") or ():
+            if sub in sanitized["overview"]:
+                return False, f"expected {sub!r} to be stripped from overview ({sanitized['overview']!r})"
+        return True, f"fidelity={sanitized['source_fidelity']}, points={len(sanitized['key_points'])}"
+
     raise ValueError(f"Unknown eval category: {cat!r}")
 
 

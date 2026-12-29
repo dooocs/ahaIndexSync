@@ -11,6 +11,7 @@ from pipeline.config_loader import PipelineConfig
 from infra.db import get_pending_items_with_content, upsert_processed_item, table_names
 from infra.llm import call_llm
 from infra.display_metrics import build_display_metrics
+from enrichers._utils import clean_body_for_llm
 from infra.models import RawItem, ContentRecord
 
 
@@ -23,13 +24,12 @@ def _process_item(item: RawItem, content: ContentRecord, config: PipelineConfig,
             print("  ⚠️ process_main prompt 未配置")
             return False, item.title
 
-        is_v2ex = item.content_type == "v2ex_hot" or (item.source_name or "").strip().lower() == "v2ex"
-        body_limit = 3000 if is_v2ex else 800
+        cleaned_body = clean_body_for_llm(item.body_text, max_chars=3500)
         prompt = prompt_cfg.render(
             source_name=item.source_name,
             source_tag=item.extra.get("source_tag", ""),
             title=item.title,
-            body_text=item.body_text[:body_limit] if item.body_text else "无",
+            body_text=cleaned_body if cleaned_body else "无",
             raw_metrics=json.dumps(item.raw_metrics, ensure_ascii=False),
         )
 
