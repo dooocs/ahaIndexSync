@@ -8,17 +8,54 @@ import time
 
 from enrichers.base import BaseEnricher, EnrichmentResult
 from enrichers.registry import register
-from enrichers._utils import primary_github_repo_for_item
+from enrichers._utils import clean_body_for_llm, primary_github_repo_for_item, split_body_and_comments
+from infra.db import table_names
 from infra.llm import call_llm
 
 @register("github_ecosystem")
 class GithubEcosystemEnricher(BaseEnricher):
     enrichment_type = "ecosystem"
 
+    def __init__(self, sb, config, api_key: str = "", table_suffix: str = ""):
+        super().__init__(sb, config, api_key, table_suffix)
+        self._readme_cache: dict[str, str] = {}
+
     def applies_to(self, item: dict) -> bool:
         if item.get("content_type") != "repo":
             return False
         return primary_github_repo_for_item(item) is not None
+
+    def preload(self, items: list[dict], snapshot_date: str) -> None:
+        self._readme_cache = {}
+        repo_ids = [
+            str(it["item_id"])
+            for it in items
+            if it.get("item_id") and self.applies_to(it)
+        ]
+        if not repo_ids:
+            return
+        _, _, _, content_table = table_names(self.table_suffix)
+        for i in range(0, len(repo_ids), 100):
+            chunk = repo_ids[i : i + 100]
+            try:
+                rows = (
+                    self.sb.table(content_table)
+                    .select("item_id, raw_body, enriched_body")
+                    .in_("item_id", chunk)
+                    .execute()
+                    .data
+                    or []
+                )
+            except Exception as exc:
+                print(f"  ⚠️ [github_ecosystem] preload {content_table} 失败: {exc}")
+                return
+            for row in rows:
+                iid = str(row.get("item_id") or "")
+                body_src = row.get("enriched_body") or row.get("raw_body") or ""
+                primary, _ = split_body_and_comments(body_src)
+                cleaned = clean_body_for_llm(primary, max_chars=3500)
+                if iid and cleaned:
+                    self._readme_cache[iid] = cleaned
 
     def run(self, item: dict) -> EnrichmentResult | None:
         repo_tuple = primary_github_repo_for_item(item)
@@ -33,7 +70,10 @@ class GithubEcosystemEnricher(BaseEnricher):
         metrics = item.get("raw_metrics") or {}
         topics = repo_info.get("topics") or []
         candidates = repo_info.get("related_repositories") or []
-        readme_excerpt = (repo_info.get("readme_excerpt") or "")[:800]
+        item_id = str(item.get("item_id") or "")
+        readme_excerpt = self._readme_cache.get(item_id) or clean_body_for_llm(
+            repo_info.get("readme_excerpt") or "", max_chars=3500
+        )
         if not readme_excerpt:
             readme_excerpt = (item.get("summary") or "")[:500]
 

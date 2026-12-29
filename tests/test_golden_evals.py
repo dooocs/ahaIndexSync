@@ -24,6 +24,7 @@ class GoldenEvalTests(unittest.TestCase):
                 "llm_api_agent_verification",
                 "domestic_specialist_agent_verification",
                 "people_weekly_agent_pipeline",
+                "content_digest_reconstruction",
             },
         )
 

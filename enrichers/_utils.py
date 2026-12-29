@@ -62,3 +62,57 @@ def primary_github_repo_for_item(item: dict) -> tuple[str, str] | None:
             return owner, repo
 
     return parse_github_repo(item.get("original_url", ""))
+
+
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+_PICTURE_BLOCK_RE = re.compile(r"<picture\b[^>]*>[\s\S]*?</picture>", re.IGNORECASE)
+_HTML_IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_EMPTY_ANCHOR_RE = re.compile(r"<a\b[^>]*>\s*</a>", re.IGNORECASE)
+_LAYOUT_TAG_RE = re.compile(r"</?(?:div|p|center|span|br|hr|sub|sup|kbd|details|summary|section|header|footer)\b[^>]*>", re.IGNORECASE)
+_MD_LINKED_IMG_RE = re.compile(r"\[!\[[^\]]*\]\([^)]+\)\]\([^)]+\)")
+_MD_BADGE_IMG_RE = re.compile(
+    r"!\[[^\]]*\]\((?:https?:)?//[^)]*(?:shields\.io|badgen\.net|badge\.fury\.io|codecov\.io|coveralls\.io|"
+    r"star-history\.com|pepy\.tech|travis-ci\.|circleci\.com|sonarcloud\.io|snyk\.io|badge\.svg|"
+    r"actions/workflows/[^)]+/badge)[^)]*\)",
+    re.IGNORECASE,
+)
+_TOP_COMMENTS_SPLIT_RE = re.compile(r"\n{1,3}(?:Top comments:\s*\n|【热门讨论】\s*\n?)")
+
+
+def split_body_and_comments(raw_body: str | None) -> tuple[str, str]:
+    """拆分 sync_prepare_daily_input 拼接在 raw_body 尾部的 Top comments 区块。"""
+    text = (raw_body or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return "", ""
+    parts = _TOP_COMMENTS_SPLIT_RE.split(text, maxsplit=1)
+    if len(parts) == 2:
+        return parts[0].strip(), parts[1].strip()
+    return text, ""
+
+
+def clean_body_for_llm(text: str | None, max_chars: int = 3500) -> str:
+    """剥离 GitHub README / HTML 顶部的徽章墙与空布局标签，保留真正的技术正文与代码参数。"""
+    if not text:
+        return ""
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = _HTML_COMMENT_RE.sub("", cleaned)
+    cleaned = _PICTURE_BLOCK_RE.sub("", cleaned)
+    cleaned = _MD_LINKED_IMG_RE.sub("", cleaned)
+    cleaned = _MD_BADGE_IMG_RE.sub("", cleaned)
+    cleaned = _HTML_IMG_TAG_RE.sub("", cleaned)
+    cleaned = _EMPTY_ANCHOR_RE.sub("", cleaned)
+    cleaned = _LAYOUT_TAG_RE.sub("\n", cleaned)
+
+    lines: list[str] = []
+    for raw_line in cleaned.split("\n"):
+        stripped = raw_line.strip()
+        # 丢弃仅剩分隔符或孤立徽章残片的空行
+        if stripped and re.fullmatch(r"[\|\s·•\-_=]+", stripped) and not stripped.startswith("---"):
+            continue
+        lines.append(raw_line.rstrip())
+
+    normalized = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if max_chars > 0 and len(normalized) > max_chars:
+        return normalized[:max_chars].rstrip()
+    return normalized
+

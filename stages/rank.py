@@ -102,6 +102,15 @@ def _attach_enrichment(row: dict, enrichment_map: dict[str, dict[str, dict]] | N
             "key_resources": v2ex.get("key_resources") or [],
             "top_comments_raw": v2ex.get("top_comments_raw") or [],
         }
+    digest = enrich.get("content_digest")
+    if digest:
+        enrichment["content_digest"] = {
+            "source_fidelity": digest.get("source_fidelity"),
+            "overview": digest.get("overview"),
+            "key_points": digest.get("key_points") or [],
+            "community_summary": digest.get("community_summary") or "",
+            "reply_highlights": digest.get("reply_highlights") or [],
+        }
     if enrichment:
         if not isinstance(row.get("extra"), dict):
             row["extra"] = {}
