@@ -83,6 +83,129 @@ class SeoMigrationExportTest(unittest.TestCase):
             self.assertIn("测试文章", (out / "gsc-top-articles.csv").read_text(encoding="utf-8-sig"))
             self.assertIn("Top 100", (out / "summary.md").read_text(encoding="utf-8"))
 
+    def test_fetch_live_sitemaps_supports_flat_urlset(self):
+        class FakeResp:
+            def __init__(self, body: str):
+                self.status_code = 200
+                self.content = body.encode("utf-8")
+
+        class FakeSession:
+            def get(self, url, timeout=35, allow_redirects=False):
+                xml = """<?xml version="1.0" encoding="UTF-8"?>
+                <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+                  <url><loc>https://www.amazingindex.com/</loc></url>
+                  <url><loc>https://www.amazingindex.com/article/p123</loc></url>
+                  <url><loc>https://www.amazingindex.com/blog</loc></url>
+                  <url><loc>https://www.amazingindex.com/blog/2026/us-apple-gift-card-guide</loc></url>
+                  <url><loc>https://www.amazingindex.com/deals</loc></url>
+                </urlset>"""
+                return FakeResp(xml)
+
+        res = mod.fetch_live_sitemaps(FakeSession())
+        self.assertEqual(res["article_ids"], {"p123"})
+        self.assertEqual(res["counts"], {"live_articles": 1, "live_dailies": 0, "live_blogs": 2})
+
+    def test_aggregate_ga4_engagement_and_first_party_daily(self):
+        ga = mod.aggregate_ga4_engagement(
+            site_rows=[
+                {
+                    "dimensionValues": [{"value": "20261225"}],
+                    "metricValues": [
+                        {"value": "100"},
+                        {"value": "95"},
+                        {"value": "60"},
+                        {"value": "120"},
+                        {"value": "66"},
+                        {"value": "180"},
+                        {"value": "2850.5"},
+                    ],
+                }
+            ],
+            event_rows=[
+                {
+                    "dimensionValues": [{"value": "20261225"}, {"value": "ai_visible_15s"}],
+                    "metricValues": [{"value": "40"}, {"value": "42"}],
+                }
+            ],
+            event_path_rows=[
+                {
+                    "dimensionValues": [{"value": "20261225"}, {"value": "ai_visible_15s"}, {"value": "/"}],
+                    "metricValues": [{"value": "18"}, {"value": "19"}],
+                },
+                {
+                    "dimensionValues": [
+                        {"value": "20261225"},
+                        {"value": "ai_visible_15s"},
+                        {"value": "/blog/2026/us-apple-gift-card-guide"},
+                    ],
+                    "metricValues": [{"value": "15"}, {"value": "15"}],
+                },
+            ],
+            channel_rows=[
+                {
+                    "dimensionValues": [{"value": "20261225"}, {"value": "Organic Search"}],
+                    "metricValues": [
+                        {"value": "50"},
+                        {"value": "60"},
+                        {"value": "45"},
+                        {"value": "80"},
+                        {"value": "1800"},
+                    ],
+                }
+            ],
+            time_zone="Asia/Shanghai",
+        )
+        self.assertTrue(ga["enabled"])
+        self.assertEqual(ga["daily_timeline"][0]["visible_15s_user_rate"], 0.4)
+        self.assertEqual(ga["exact_routes_daily"]["/"]["20261225"]["ai_visible_15s"]["users"], 18)
+        self.assertEqual(ga["sections"]["blog"] if "sections" in ga else ga["daily_timeline"][0]["sections"]["blog"]["ai_visible_15s"]["events"], 15)
+
+        fp = mod.aggregate_first_party_daily(
+            site_event_rows=[
+                {
+                    "created_at": "2026-12-25T02:00:00Z",
+                    "event_type": "page_view",
+                    "uid": "u1",
+                    "session_id": "s1",
+                    "path": "/",
+                    "referrer": "https://www.google.com/",
+                    "utm_source": None,
+                },
+                {
+                    "created_at": "2026-12-25T02:00:25Z",
+                    "event_type": "page_view",
+                    "uid": "u1",
+                    "session_id": "s1",
+                    "path": "/deals",
+                    "referrer": "https://www.amazingindex.com/",
+                    "utm_source": None,
+                },
+            ],
+            user_event_rows=[
+                {
+                    "created_at": "2026-12-25T02:00:08Z",
+                    "event_type": "impression",
+                    "user_id": "u1",
+                    "item_id": "p1",
+                },
+                {
+                    "created_at": "2026-12-25T02:00:10Z",
+                    "event_type": "click_original",
+                    "user_id": "u1",
+                    "item_id": "p1",
+                },
+            ],
+        )
+        self.assertEqual(len(fp["daily"]), 1)
+        day0 = fp["daily"][0]
+        self.assertEqual(day0["date"], "2026-12-25")
+        self.assertEqual(day0["unique_visitors"], 1)
+        self.assertEqual(day0["multi_page_sessions"], 1)
+        self.assertEqual(day0["multi_event_span_15s_visitors"], 1)
+        self.assertEqual(day0["home_visitors_with_5s_card_impression"], 1)
+        self.assertEqual(day0["home_visitors_with_click_original"], 1)
+        self.assertEqual(day0["by_referrer"]["google"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
