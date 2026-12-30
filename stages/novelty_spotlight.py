@@ -161,20 +161,44 @@ def _resolve_prompt_cfg(config: PipelineConfig, name: str, default_template: str
     )
 
 
-def _candidate_pre_score(item: dict[str, Any], has_heuristic_term: bool) -> float:
+def _candidate_pre_score(
+    item: dict[str, Any],
+    has_heuristic_term: bool,
+    *,
+    reference_date: str = "",
+    max_repo_age_days: int = 14,
+) -> float:
+    from stages.novelty_rules import parse_iso_date
+
     aha = float(item.get("aha_index") or 0.0)
     source_lower = str(item.get("source_name") or "").strip().lower()
     ctype = str(item.get("content_type") or "").strip().lower()
     url = str(item.get("original_url") or "")
+    raw_title = str(item.get("raw_title") or item.get("title") or "").strip()
+    extra = _parse_dict(item.get("extra"))
+    metrics = _parse_dict(item.get("raw_metrics"))
+
     score = aha * 100.0
     if has_heuristic_term:
-        score += 12.0
+        score += 14.0
     if source_lower in _LAUNCH_PRIORITY_SOURCES:
         score += 8.0
-    if source_lower == "github search" or ctype in ("product", "product_hunt"):
-        score += 6.0
-    if extract_github_owner_repo(url):
-        score += 5.0
+    if source_lower in ("github search", "show hn", "product hunt", "producthunt", "devhunt", "microlaunch", "uneed") or ctype in ("product", "product_hunt"):
+        score += 16.0
+    if raw_title.lower().startswith(("show hn:", "launch hn:", "introducing ", "announcing ")):
+        score += 16.0
+
+    gh = extract_github_owner_repo(url)
+    if gh:
+        cached_created = extra.get("repo_created_at") or extra.get("created_at") or metrics.get("created_at")
+        ref_dt = parse_iso_date(reference_date) if reference_date else None
+        created_dt = parse_iso_date(cached_created) if cached_created else None
+        if ref_dt and created_dt and 0 <= (ref_dt - created_dt).days <= max_repo_age_days:
+            score += 30.0
+        elif cached_created is None and source_lower != "github search":
+            score -= 4.0
+        else:
+            score += 5.0
     return score
 
 
@@ -292,7 +316,7 @@ def run_novelty_spotlight(
 
         today = today_str()
 
-    max_candidates = int(config.get_param("novelty_max_candidates", 16))
+    max_candidates = int(config.get_param("novelty_max_candidates", 36))
     max_deep_verify = int(config.get_param("novelty_max_deep_verify", 6))
     max_repo_age_days = int(config.get_param("novelty_max_repo_age_days", 14))
     max_prior_hits = int(config.get_param("novelty_max_prior_external_hits", 2))
@@ -329,7 +353,13 @@ def run_novelty_spotlight(
         if not ok:
             continue
         heur = extract_novelty_candidate_heuristic(item)
-        eligible_items.append((_candidate_pre_score(item, heur is not None), item, heur))
+        pre_score = _candidate_pre_score(
+            item,
+            heur is not None,
+            reference_date=today,
+            max_repo_age_days=max_repo_age_days,
+        )
+        eligible_items.append((pre_score, item, heur))
 
     if not eligible_items:
         print("ℹ️  [novelty] 今日无符合新物种初筛资格的候选条目")
@@ -362,10 +392,14 @@ def run_novelty_spotlight(
         print("ℹ️  [novelty] 未提取到待核验专有新词/新产品/新仓库")
         return {"evaluated": 0, "footprint_passed": 0, "verified": 0, "winner_item_id": None}
 
-    print(f"🔎 [novelty] 正在对 {len(probe_targets)} 个候选新词执行搜索引擎足迹与建仓时间探测...")
+    print(
+        f"🔎 [novelty] 正在对 {len(probe_targets)} 个候选新词（候选池 {len(candidates)} → 初筛合格 {len(eligible_items)}）执行搜索引擎足迹与建仓时间探测..."
+    )
 
     # Step 2: Concurrent search footprint & GitHub repo age probing
-    def _probe_one(pair: tuple[dict[str, Any], dict[str, str]]) -> tuple[dict[str, Any], dict[str, str], dict[str, Any], int | None, str | None] | None:
+    def _probe_one(
+        pair: tuple[dict[str, Any], dict[str, str]]
+    ) -> tuple[str, tuple[dict[str, Any], dict[str, str], dict[str, Any], int | None, str | None] | None]:
         item, cand = pair
         url = str(item.get("original_url") or item.get("url") or "").strip()
         extra = _parse_dict(item.get("extra"))
@@ -386,13 +420,13 @@ def run_novelty_spotlight(
                 }
             else:
                 meta = do_repo_meta(owner, repo)
-            repo_ok, _, repo_age_days, repo_created_iso = evaluate_repo_freshness(
+            repo_ok, repo_reason, repo_age_days, repo_created_iso = evaluate_repo_freshness(
                 meta,
                 reference_date=today,
                 max_repo_age_days=max_repo_age_days,
             )
             if not repo_ok:
-                return None
+                return (repo_reason.split(":", 1)[0], None)
 
         results = do_search(cand["search_query"], 8)
         if results is None:
@@ -401,7 +435,7 @@ def run_novelty_spotlight(
             if isinstance(pre_ws.get("results"), list):
                 results = pre_ws["results"]
             else:
-                return None
+                return ("search_unavailable", None)
 
         footprint = classify_search_footprint(
             term=cand["term"],
@@ -414,19 +448,24 @@ def run_novelty_spotlight(
             max_prior_external_hits=max_prior_hits,
         )
         if not footprint.get("passed"):
-            return None
-        return item, cand, footprint, repo_age_days, repo_created_iso
+            return (str(footprint.get("scarcity_level") or "established_in_search"), None)
+        return ("passed", (item, cand, footprint, repo_age_days, repo_created_iso))
 
     footprint_survivors: list[tuple[dict[str, Any], dict[str, str], dict[str, Any], int | None, str | None]] = []
+    probe_breakdown: dict[str, int] = {}
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futs = [pool.submit(_probe_one, pair) for pair in probe_targets]
         for fut in as_completed(futs):
             try:
-                res = fut.result()
+                status_key, res = fut.result()
+                probe_breakdown[status_key] = probe_breakdown.get(status_key, 0) + 1
                 if res is not None:
                     footprint_survivors.append(res)
             except Exception as exc:
+                probe_breakdown["probe_exception"] = probe_breakdown.get("probe_exception", 0) + 1
                 print(f"  ⚠️ [novelty] 外部探测异常: {exc}")
+
+    print(f"  📊 [novelty] 足迹探测分布: {json.dumps(probe_breakdown, ensure_ascii=False)}")
 
     if not footprint_survivors:
         print("ℹ️  [novelty] 所有候选在搜索引擎中均已有较多历史收录或建仓过久，今日不设新物种置顶")
@@ -434,6 +473,7 @@ def run_novelty_spotlight(
             "evaluated": len(probe_targets),
             "footprint_passed": 0,
             "verified": 0,
+            "probe_breakdown": probe_breakdown,
             "winner_item_id": None,
         }
 

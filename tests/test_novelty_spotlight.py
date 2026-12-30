@@ -266,6 +266,144 @@ class NoveltySpotlightTests(unittest.TestCase):
         )
         self.assertIsNone(res)
 
+    def test_backfill_promotes_unseen_processed_item_winner_to_rank_1(self):
+        from pipeline.backfill_novelty import backfill_novelty_for_edition
+        from pipeline.config_loader import PipelineConfig
+
+        class _FakeQuery:
+            def __init__(self, rows):
+                self._rows = rows
+                self.inserted = []
+                self.updated = []
+
+            def select(self, *_args, **_kwargs):
+                return self
+
+            def eq(self, *_args, **_kwargs):
+                return self
+
+            def in_(self, *_args, **_kwargs):
+                return self
+
+            def order(self, *_args, **_kwargs):
+                return self
+
+            def limit(self, *_args, **_kwargs):
+                return self
+
+            def upsert(self, rows, **_kwargs):
+                self.inserted.extend(rows)
+                return self
+
+            def insert(self, row):
+                self.inserted.append(row)
+                return self
+
+            def update(self, payload):
+                self.updated.append(payload)
+                return self
+
+            def execute(self):
+                return unittest.mock.MagicMock(data=list(self._rows))
+
+        display_q = _FakeQuery([
+            {
+                "id": "uuid-1",
+                "processed_item_id": "old-popular",
+                "snapshot_date": "2026-12-30",
+                "rank": 1,
+                "source_name": "HackerNews",
+                "content_type": "article",
+                "original_url": "https://pytorch.org/blog/tensorpipe",
+                "processed_title": "主流成熟框架更新",
+                "summary": "老项目更新",
+                "aha_index": 0.91,
+                "tags": ["Infra"],
+                "extra": {},
+            }
+        ])
+        processed_q = _FakeQuery([
+            {
+                "item_id": "old-popular",
+                "snapshot_date": "2026-12-30",
+                "source_name": "HackerNews",
+                "content_type": "article",
+                "original_url": "https://pytorch.org/blog/tensorpipe",
+                "raw_title": "Show HN: TensorPipe",
+                "processed_title": "主流成熟框架更新",
+                "summary": "老项目更新",
+                "aha_index": 0.91,
+                "tags": ["Infra"],
+                "extra": {},
+            },
+            {
+                "item_id": "hidden-gem-repo",
+                "snapshot_date": "2026-12-30",
+                "source_name": "GitHub Search",
+                "content_type": "repo",
+                "original_url": "https://github.com/indie-org/nanomesh",
+                "raw_title": "indie-org/nanomesh",
+                "processed_title": "零配置对等推理网格 nanomesh",
+                "summary": "刚建仓 2 天的极简推理网格。",
+                "aha_index": 0.74,
+                "tags": ["Agent"],
+                "raw_metrics": {"stars": 120, "forks": 9},
+                "extra": {"created_at": "2026-12-28T10:00:00Z"},
+            },
+        ])
+        raw_q = _FakeQuery([
+            {"id": "hidden-gem-repo", "title": "indie-org/nanomesh", "extra": {"created_at": "2026-12-28T10:00:00Z"}, "raw_metrics": {"stars": 120, "forks": 9}},
+        ])
+        content_q = _FakeQuery([
+            {"item_id": "hidden-gem-repo", "raw_body": "nanomesh is a 2-day-old peer inference mesh."},
+        ])
+        ie_q = _FakeQuery([])
+        tables = {
+            "raw_items_test": raw_q,
+            "processed_items_test": processed_q,
+            "display_items_test": display_q,
+            "items_content_test": content_q,
+            "item_enrichments_test": ie_q,
+        }
+        sb = unittest.mock.MagicMock()
+        sb.table.side_effect = lambda name: tables[name]
+
+        def _search(q: str, _n: int):
+            if "nanomesh" in q.lower():
+                return [{"title": "GitHub - indie-org/nanomesh", "url": "https://github.com/indie-org/nanomesh", "content": "nanomesh"}]
+            return [
+                {"title": "1", "url": "https://a.com/2021/01/01/tp", "content": "TensorPipe"},
+                {"title": "2", "url": "https://b.com/2022/01/01/tp", "content": "TensorPipe"},
+                {"title": "3", "url": "https://c.com/2023/01/01/tp", "content": "TensorPipe"},
+            ]
+
+        def _llm(_prompt: str, _cfg):
+            return {
+                "is_genuine_new_thing": True,
+                "novelty_kind": "new_repo",
+                "term": "nanomesh",
+                "one_liner": "刚建仓两天的零配置对等本地推理网格",
+                "why_new": "此前同类推理调度依赖中心主控节点，该项目刚建仓两天即实现无主节点对等发现，搜索引擎尚无历史收录。",
+                "worthiness_score": 87,
+            }
+
+        summary = backfill_novelty_for_edition(
+            sb,
+            PipelineConfig(),
+            snapshot_date="2026-12-30",
+            table_suffix="_test",
+            force=True,
+            search_fn=_search,
+            llm_fn=_llm,
+        )
+        self.assertTrue(summary["promoted_from_processed"])
+        self.assertEqual(summary["winner_item_id"], "hidden-gem-repo")
+        self.assertEqual(summary["total"], 2)
+        self.assertEqual(len(display_q.inserted), 1)
+        self.assertEqual(display_q.inserted[0]["processed_item_id"], "hidden-gem-repo")
+        self.assertEqual(display_q.inserted[0]["rank"], 1)
+        self.assertTrue(display_q.inserted[0]["extra"]["daily_new_thing"])
+
 
 if __name__ == "__main__":
     unittest.main()

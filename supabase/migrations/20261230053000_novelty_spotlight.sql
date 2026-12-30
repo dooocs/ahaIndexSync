@@ -3,7 +3,7 @@ begin;
 
 insert into public.pipeline_params (key, value, description) values
   ('novelty_spotlight_enabled', 'true'::jsonb, '今日新东西（新概念/新产品/新仓库搜索空白度核验与周报首条置顶）开关'),
-  ('novelty_max_candidates', '16'::jsonb, '单期进入搜索引擎足迹反查的候选新词上限'),
+  ('novelty_max_candidates', '36'::jsonb, '单期进入搜索引擎足迹反查的候选新词上限'),
   ('novelty_max_deep_verify', '6'::jsonb, '单期通过低搜索足迹门禁后进入 LLM 新物种深度核验的上限'),
   ('novelty_max_repo_age_days', '14'::jsonb, '新仓库（new_repo）允许的最大 GitHub 建仓天数'),
   ('novelty_max_prior_external_hits', '2'::jsonb, '搜索引擎允许的最大非同源历史网页命中条数（<=2 视为全网近零检索）'),
