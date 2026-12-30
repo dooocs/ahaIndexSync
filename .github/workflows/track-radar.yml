@@ -2,6 +2,8 @@ name: Indie Track Radar
 
 # Classifies daily Octopus observations against the 42-track indie developer taxonomy.
 # Runs after octopus/daily_sources.yml (00:40 CST) via Cloudflare scheduler at 02:15 CST.
+# Persists permanent daily snapshots to private dooocs/aha-seo-migration/reports/track-radar/
+# and mirrors to Supabase indie_track_* tables when present.
 
 on:
   workflow_dispatch:
@@ -17,7 +19,7 @@ on:
         type: string
         default: ''
       write_supabase:
-        description: '写入 indie_track_observations 与汇总表（手动默认只产出 artifact）'
+        description: '持久化每日结果（归档到私有库 aha-seo-migration，并在建表后同步写 Supabase）'
         required: false
         type: boolean
         default: false
@@ -72,20 +74,56 @@ jobs:
           NO_LLM: ${{ inputs.no_llm }}
           LIMIT: ${{ inputs.limit }}
         run: |
+          set -euo pipefail
           [[ "$SUPABASE_URL" == "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net" ]]
           [[ -n "$SUPABASE_SERVICE_ROLE_KEY" ]]
-          args=()
+          args=(--output outputs/track_radar/report.json --summary-md outputs/track_radar/summary.md)
           if [[ -n "$SNAPSHOT_DATE" ]]; then args+=(--date "$SNAPSHOT_DATE"); fi
           if [[ "$WRITE_SUPABASE" == "true" ]]; then args+=(--write-supabase); fi
           if [[ "$NO_LLM" == "true" ]]; then args+=(--no-llm); fi
           if [[ -n "$LIMIT" && "$LIMIT" != "0" ]]; then args+=(--limit "$LIMIT"); fi
           python -u -m pipeline.track_radar "${args[@]}"
 
+      - name: Publish daily track summary to GitHub Step Summary
+        if: always() && hashFiles('outputs/track_radar/summary.md') != ''
+        run: cat outputs/track_radar/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Archive daily report to private dooocs/aha-seo-migration
+        if: ${{ (inputs.write_supabase == true || inputs.scheduled == true) && github.repository == 'dooocs/ahaIndexSync' && github.ref_name == github.event.repository.default_branch }}
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          TARGET_REPO: dooocs/aha-seo-migration
+        run: |
+          set -euo pipefail
+          meta=$(gh api "repos/$TARGET_REPO" --jq '{private:.private, push:(.permissions.push // false)}')
+          is_private=$(jq -er '.private' <<< "$meta")
+          can_push=$(jq -er '.push' <<< "$meta")
+          if [[ "$is_private" != "true" || "$can_push" != "true" ]]; then
+            echo "::error title=track-radar-archive::Target repo $TARGET_REPO must be private and writable"
+            exit 1
+          fi
+          report_date=$(python -c "import json; print(json.load(open('outputs/track_radar/report.json'))['summary']['snapshot_date'])")
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git" _private_repo >/dev/null 2>&1
+          mkdir -p "_private_repo/reports/track-radar/${report_date}" "_private_repo/reports/track-radar/latest"
+          cp outputs/track_radar/report.json outputs/track_radar/summary.md "_private_repo/reports/track-radar/${report_date}/"
+          cp outputs/track_radar/report.json outputs/track_radar/summary.md "_private_repo/reports/track-radar/latest/"
+          git -C _private_repo config user.name "aha-track-radar[bot]"
+          git -C _private_repo config user.email "actions@users.noreply.github.com"
+          git -C _private_repo add "reports/track-radar/${report_date}" "reports/track-radar/latest"
+          if git -C _private_repo diff --cached --quiet; then
+            echo "::notice title=track-radar-archive::No diff for ${report_date}"
+          else
+            git -C _private_repo commit -m "chore(track-radar): archive daily indie track classification (${report_date})" >/dev/null
+            git -C _private_repo push origin HEAD:main >/dev/null 2>&1
+            echo "::notice title=track-radar-archive::Archived ${report_date} to ${TARGET_REPO}"
+          fi
+          rm -rf _private_repo
+
       - name: Upload daily track radar report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: indie-track-radar-report
-          path: outputs/track_radar/*.json
+          path: outputs/track_radar/*
           if-no-files-found: warn
           retention-days: 14
