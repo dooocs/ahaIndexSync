@@ -1,0 +1,91 @@
+name: Indie Track Radar
+
+# Classifies daily Octopus observations against the 42-track indie developer taxonomy.
+# Runs after octopus/daily_sources.yml (00:40 CST) via Cloudflare scheduler at 02:15 CST.
+
+on:
+  workflow_dispatch:
+    inputs:
+      scheduled:
+        description: 'Cloudflare 定时派发标记'
+        required: false
+        type: boolean
+        default: false
+      snapshot_date:
+        description: '指定日期 YYYY-MM-DD（留空为当天北京时间）'
+        required: false
+        type: string
+        default: ''
+      write_supabase:
+        description: '写入 indie_track_observations 与汇总表（手动默认只产出 artifact）'
+        required: false
+        type: boolean
+        default: false
+      no_llm:
+        description: '仅使用确定性规则初筛，不调用 LLM'
+        required: false
+        type: boolean
+        default: false
+      limit:
+        description: '可选：单次最多处理条数（0 表示不限）'
+        required: false
+        type: string
+        default: '0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: indie-track-radar
+  cancel-in-progress: false
+
+jobs:
+  classify:
+    if: ${{ !inputs.scheduled || vars.TRACK_RADAR_ENABLED != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install --quiet -r requirements.txt
+
+      - name: Run track classifier verification
+        run: |
+          python -m unittest tests.test_track_classifier tests.test_track_radar
+
+      - name: Classify daily scraped observations
+        env:
+          TZ: Asia/Shanghai
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          SNAPSHOT_DATE: ${{ inputs.snapshot_date }}
+          WRITE_SUPABASE: ${{ inputs.write_supabase }}
+          NO_LLM: ${{ inputs.no_llm }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          [[ "$SUPABASE_URL" == "https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net" ]]
+          [[ -n "$SUPABASE_SERVICE_ROLE_KEY" ]]
+          args=()
+          if [[ -n "$SNAPSHOT_DATE" ]]; then args+=(--date "$SNAPSHOT_DATE"); fi
+          if [[ "$WRITE_SUPABASE" == "true" ]]; then args+=(--write-supabase); fi
+          if [[ "$NO_LLM" == "true" ]]; then args+=(--no-llm); fi
+          if [[ -n "$LIMIT" && "$LIMIT" != "0" ]]; then args+=(--limit "$LIMIT"); fi
+          python -u -m pipeline.track_radar "${args[@]}"
+
+      - name: Upload daily track radar report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: indie-track-radar-report
+          path: outputs/track_radar/*.json
+          if-no-files-found: warn
+          retention-days: 14

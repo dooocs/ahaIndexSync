@@ -9,6 +9,7 @@ const tasks = [
   [sync, 'free-resources.yml', [16], [1]],
   [sync, 'daily.yml', [0], [18], { scheduled: true }],
   [sync, 'daily-lifecycle.yml', [35], [10], { scheduled: true }],
+  [sync, 'track-radar.yml', [15], [18], { scheduled: true, write_supabase: true }, 'track-radar'],
   [sync, 'verify-daily-deals.yml', [27], [0, 11], { publish: true }],
   [sync, 'verify-daily-shutdowns.yml', [47], [0, 11], {}, 'shutdowns'],
   [sync, 'weekly-people.yml', [25], [22], { publish: true }, null, [0]],

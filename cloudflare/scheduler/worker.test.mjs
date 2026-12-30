@@ -178,3 +178,16 @@ test('weekly-people workflow dispatches on Sunday 22:25 UTC (Monday 06:25 Beijin
   await trigger(env, mondaySlot)
   assert.equal(posts.length, 1)
 })
+
+test('track-radar schedule stays paused until enabled in D1, then dispatches at 02:15 Beijing', async t => {
+  const { db, env, posts } = fixture(t)
+  db.exec("INSERT INTO enabled VALUES ('track-radar', 0)")
+  for (let minute = 0; minute < 1440; minute++) await trigger(env, day + minute * 60000)
+  assert.equal(posts.length, 68)
+  const radarRuns = db.prepare("SELECT slot FROM dispatches WHERE file='track-radar.yml' AND state='accepted' ORDER BY slot").all()
+  assert.deepEqual(radarRuns.map(r => (r.slot - day / 1000) / 60), [18 * 60 + 15])
+  const radarPosts = posts.filter(p => p.file === 'track-radar.yml')
+  assert.deepEqual(radarPosts, [
+    { repo: 'ahaIndexSync', file: 'track-radar.yml', inputs: { scheduled: true, write_supabase: true } },
+  ])
+})
