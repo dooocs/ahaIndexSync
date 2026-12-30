@@ -1,0 +1,115 @@
+name: Curate weekly people directory
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'stages/people_agents/**'
+      - 'pipeline/people_weekly.py'
+      - 'stages/public_contract_guard.py'
+      - '.github/workflows/weekly-people.yml'
+  pull_request:
+    paths:
+      - 'stages/people_agents/**'
+      - 'pipeline/people_weekly.py'
+      - 'stages/public_contract_guard.py'
+      - 'tests/test_people_weekly_agents.py'
+      - 'tests/evals/golden_cases.jsonl'
+      - '.github/workflows/weekly-people.yml'
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: '核验基准日期（YYYY-MM-DD），留空使用北京时间当天；指定历史日期仅预览不发布'
+        type: string
+        required: false
+      publish:
+        description: '通过契约守卫与熔断校验后自动发布到公开人物栏目（零人工审核）'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+concurrency:
+  group: weekly-people-curation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m unittest tests.test_people_weekly_agents tests.test_public_contract_guard
+      - run: python -m pipeline.eval_harness
+  curate:
+    needs: validate
+    if: github.event_name != 'pull_request' && github.repository == 'dooocs/ahaIndexSync' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Read the previously published weekly people catalogue
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          gh api 'repos/dooocs/ahaIndex2/contents/src/data?ref=main' --jq '.[].name' > names.txt
+          if grep -Fxq 'people-weekly.json' names.txt; then
+            gh api 'repos/dooocs/ahaIndex2/contents/src/data/people-weekly.json?ref=main' > snapshot.json
+            jq -er .content snapshot.json | base64 -d > previous.json
+            jq -e '.version == 1 and (.dossiers|type == "array") and (.tagsBySlug|type == "object")' previous.json >/dev/null
+          fi
+      - name: Run 5-agent weekly discovery, cross-web verification, 6D tagging and 100-seat rotation
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          EDITION: ${{ inputs.edition }}
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          args=(--output people-review)
+          if [[ -f previous.json ]]; then args+=(--previous previous.json); fi
+          if [[ -n "$EDITION" ]]; then args+=(--date "$EDITION"); fi
+          python -m pipeline.people_weekly "${args[@]}"
+      - name: Validate cross-repo consumer contract and 20% drop circuit-breaker
+        if: github.event_name != 'workflow_dispatch' || inputs.edition == ''
+        run: |
+          set -euo pipefail
+          args=(--kind people-weekly --catalog people-review/catalog.json)
+          if [[ -f previous.json ]]; then args+=(--previous previous.json); fi
+          python -m stages.public_contract_guard "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: people-weekly-review
+          path: people-review/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Auto-publish verified people-weekly snapshot to ahaIndex2 main
+        if: github.event_name != 'workflow_dispatch' || (inputs.publish && inputs.edition == '')
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/dooocs/ahaIndex2/contents/src/data/people-weekly.json"
+          sha=""
+          if [[ -f snapshot.json ]]; then
+            sha=$(jq -er .sha snapshot.json)
+            if cmp -s people-review/catalog.json previous.json; then exit 0; fi
+          fi
+          jq -n --arg sha "$sha" --rawfile catalog people-review/catalog.json \
+            '{message:"自动更新每周人物名录与 6D 标签快照",branch:"main",content:($catalog|@base64)} + (if $sha=="" then {} else {sha:$sha} end)' \
+            | gh api --method PUT "$endpoint" --input - --jq '.commit.html_url'

@@ -73,6 +73,23 @@ class FreeDiscoveryTests(unittest.TestCase):
             parser.feed('<a href="'+url+'">policy</a>')
         self.assertEqual(parser.links,["https://dev.qweather.com/pricing/"])
 
+    def test_global_vs_domestic_signals_and_waf_diagnosis(self):
+        from stages.free_discovery import extract, is_domestic_provider_url
+        self.assertTrue(is_domestic_provider_url("https://help.aliyun.com/zh/ocr/free-quota"))
+        self.assertFalse(is_domestic_provider_url("https://www.brevo.com/free-smtp-server/"))
+        hints = extract("On the forever free plan you can send 300 emails a day. Create your free account, no credit card needed.")
+        self.assertTrue({"recurring", "quota", "account"}.issubset(hints))
+        self.assertNotIn("payment", hints)
+        now = datetime.now(CN)
+        def getter(url):
+            if url == "https://www.brevo.com/free-smtp-server/":
+                return ("", "HTTP 403 (反爬或访问受限)")
+            return ("free plan 300 emails a day sign up free " * 5, None)
+        with TemporaryDirectory() as tmp:
+            result = scan(now, getter, Path(tmp) / "seen")
+            br_probe = next(p for p in result["probes"] if p["id"] == "br")
+            self.assertIn("触发反爬拦截", br_probe["reason"])
+
 
 class DirectoryProjection(unittest.TestCase):
     def test_source_is_pinned_and_only_safe_fields_display(self):

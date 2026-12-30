@@ -30,7 +30,13 @@ NEGATIVE = re.compile(
     r"(?:中国大陆|中国内地)(?:地区|用户)?(?:不在服务范围|不可用|暂不开放|暂不提供|不受支持)|"
     r"(?:不再|暂停|停止)向(?:中国)?(?:内地|大陆)(?:地区|用户)?提供|仅支持企业实名|仅面向企业|"
     r"不再支持新用户|停止发放新的免费资源包|新用户无法开通|仅限(?:海外|境外|企业用户|企业账号)|(?:取消|停止提供|下线|不再提供)(?:每月|原有)?免费(?:额度|版|套餐)|"
-    r"免费(?:版|额度|套餐)(?:已|即将)?(?:下线|取消|停止)|仅限新用户|仅限试用|强制自动续费|仅支持境外信用卡"
+    r"免费(?:版|额度|套餐)(?:已|即将)?(?:下线|取消|停止)|仅限新用户|仅限试用|强制自动续费|仅支持境外信用卡|"
+    r"not\s*(?:available|supported|offered)\s*in\s*(?:mainland\s*)?china|"
+    r"exclud(?:es?|ing)\s*(?:mainland\s*)?china|outside\s*(?:of\s*)?(?:mainland\s*)?china|"
+    r"(?:us|eu|uk|eea)\s*residents?\s*only|us[.-]?only|"
+    r"work\s*email\s*(?:only|required)|business\s*email\s*required|enterprise\s*customers?\s*only|"
+    r"free\s*trial\s*only|auto-?renews?\s*automatically",
+    re.I,
 )
 
 
@@ -92,7 +98,15 @@ def download(url):
     request = Request(url, headers={"User-Agent": "AmazingIndex/1.0 (+https://www.amazingindex.com/deals)",
                                     "Accept-Encoding": "gzip, deflate", "Accept-Language": "zh-CN,zh;q=0.9"})
     with build_opener(SameSite()).open(request, timeout=15) as page:
-        if page.status != 200 or page.headers.get_content_type() != ("text/plain" if url==INDEX else "text/html"):
+        ctype = page.headers.get_content_type()
+        allowed = (
+            ("text/plain",)
+            if url == INDEX
+            else ("text/html", "text/markdown", "text/plain")
+            if url.endswith(".md")
+            else ("text/html",)
+        )
+        if page.status != 200 or ctype not in allowed:
             raise ValueError("非正常文档")
         raw = page.read(4_000_001)
         if len(raw) > 4_000_000:
@@ -111,7 +125,13 @@ def visible(html):
 
 
 def fetch(url):
-    return compact(visible(download(url)))
+    raw = download(url)
+    if url.endswith(".md"):
+        text = raw.strip()
+        if not text or "访问过于频繁" in text or "请完成安全验证" in text:
+            raise ValueError("文档不可读")
+        return compact(text)
+    return compact(visible(raw))
 
 
 def probe(url):
@@ -127,6 +147,8 @@ def read(url, getter):
         except HTTPError as exc:
             if exc.code in (404, 410):
                 return "", "已撤下"
+            if exc.code == 403:
+                return "", "HTTP 403 (反爬或访问受限)"
             error = "HTTP " + str(exc.code)
         except Exception as exc:
             error = type(exc).__name__ + (f" at {exc.start}" if isinstance(exc, UnicodeDecodeError) else "")
@@ -177,12 +199,17 @@ def follow(root):
 
 
 def record(plan, now):
+    needs_realname = (
+        ("实名" in plan.need or "个人认证" in plan.need)
+        and "免实名" not in plan.need
+        and "免强制实名" not in plan.need
+    )
     return dict(id=plan.id, group=plan.group, name=plan.name, use=plan.use, amount=plan.amount,
                 unit=plan.unit, cycle=plan.cycle, limit=plan.limit, need=plan.need,
                 main=plan.main, risk=plan.risk, region=plan.region, steps=list(plan.steps),
                 warning=plan.warning, url=plan.terms.url, evidence=plan.access.url,
                 identity=plan.identity.url, access=("filing" if "备案" in plan.need else
-                    "identity" if "实名" in plan.need or "个人认证" in plan.need else "account"), scope="CN-mainland", verification="official-terms",
+                    "identity" if needs_realname else "account"), scope="CN-mainland", verification="official-terms",
                 reviewedAt=now.isoformat(), validUntil=(now+TTL).isoformat())
 
 

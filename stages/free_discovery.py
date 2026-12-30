@@ -46,6 +46,23 @@ POLICIES = {
     "onesignal.com": "https://onesignal.com/pricing",
     "buildkite.com": "https://buildkite.com/pricing",
 }
+CN_PROVIDER_DOMAINS = (
+    "aliyun.com", "tencent.com", "qcloud.com", "myqcloud.com", "huaweicloud.com",
+    "baidu.com", "amap.com", "qweather.com", "volcengine.com", "gitee.com",
+    "deepseek.com", "siliconflow.cn", "bigmodel.cn", "modelscope.cn", "feishu.cn", "xfyun.cn",
+    "bitiful.com", "qiniu.com", "cnb.cool", "sqlpub.com", "sendcloud.net", "authing.cn", "edgeone.ai",
+)
+
+
+def is_domestic_provider_url(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    if host.endswith(".cn"):
+        return True
+    return any(host == d or host.endswith("." + d) for d in CN_PROVIDER_DOMAINS)
+
+
 SOURCES = frozenset(CATALOGS) | {row[2] for row in WATCH.values()}
 
 
@@ -177,12 +194,21 @@ def scan(now, getter, cache):
         fetched.update(zip(urls,pool.map(getter,urls)))
     for key, (group,name,url) in {**WATCH,**auto}.items():
         text, error = fetched[url]
-        state = '待核：缺大陆开户和适用条款'
-        if error or len(text.strip()) < 100:
+        domestic = is_domestic_provider_url(url)
+        state = '待核：缺大陆开户和适用条款' if domestic else '待核：缺全球免费开户与无排除条款确认'
+        if error and '403' in error:
+            state = '待换源：触发反爬拦截，需改绑同厂商公开定价或开发者文档页'
+        elif error or len(text.strip()) < 100:
             state = '待核：未读到完整正文'
-        elif re.search(r'不再支持新用户|已停止新用户|停止发放新的免费资源包|不支持中国大陆用户',text):
+        elif re.search(
+            r'不再支持新用户|已停止新用户|停止发放新的免费资源包|不支持中国大陆用户|'
+            r'not\s+(?:available|supported)\s+in\s+(?:mainland\s+)?china|exclud(?:es?|ing)\s+(?:mainland\s+)?china|'
+            r'(?:us|eu|uk)\s+residents?\s+only',
+            text,
+            re.I,
+        ):
             state = '排除：服务或免费档已受限'
-        elif not re.search(r'免费|free tier|free plan|no cost|free quota|free usage|per day',text,re.I):
+        elif not re.search(r'免费|free tier|free plan|forever free|no cost|free quota|free usage|per day|emails/day',text,re.I):
             state = '待核：未确认持续免费额度'
         probes.append(dict(id=key,group=group,name=name,url=url,reason=state,error=error,hints=extract(text),
                            sha256=sha256(text.encode()).hexdigest() if text else None))
@@ -202,13 +228,14 @@ def scan(now, getter, cache):
 
 
 SIGNALS = {
-    "recurring": r"每天|每月|每年|每小时|每周|每日|按月|永久免费|always free|(?:/|per )\s*(?:day|month|hour|year)|monthly|daily",
+    "recurring": r"每天|每月|每年|每小时|每周|每日|按月|永久免费|always free|forever free|(?:/|per |\ba )\s*(?:day|month|hour|year)|monthly|daily",
     "quota": r"\d[\d, .]{0,14}(?:万|亿|[kmgt])?\s*(?:字符|次|人|页|封|分钟|份|个|条|积分|[kmgt]?b\b|users?|requests?|calls?|emails?|minutes?|credits?|projects?|builds?|hours?)",
-    "account": r"实名|个人认证|个人开发者|无需注册|sign[ -]?up|personal account|register for",
+    "account": r"实名|个人认证|个人开发者|无需注册|sign[ -]?up(?:\s+for)?\s+free|create\s+(?:your\s+|a\s+)?free\s+account|no\s+credit\s+card(?:\s+needed|\s+required)?|personal\s+account|user\s+account\s+creation|register\s+for",
     "mainland": r"中国大陆|中国内地|中国境内|大陆地区|内地用户|cn-hangzhou|ap-guangzhou|mainland china|china mainland",
-    "payment": r"绑卡|信用卡|按量付费|超出|自动续费|credit card|overage|billing account|pay.as.you.go",
+    "payment": r"绑卡|信用卡|按量付费|超出|自动续费|(?<!no )credit card(?! needed| required)|overage|billing account|pay.as.you.go",
     "trial": r"限时试用|新用户专享|到期失效|free trial|trial period|first \d+ (?:days|months)",
-    "restriction": r"仅限境外|仅限企业|不支持中国大陆|不再支持新用户|停止发放新的免费资源包|us residents only|us.only\b|not available in china",
+    "restriction": r"仅限境外|仅限企业|不支持中国大陆|不再支持新用户|停止发放新的免费资源包|(?:us|eu|uk) residents? only|us[.-]?only\b|not (?:available|supported) in (?:mainland )?china|exclud(?:es?|ing) (?:mainland )?china",
+    "deliverability": r"垃圾邮件|垃圾箱|spam folder|shared ip|sent with brevo|branding|watermark",
 }
 
 
@@ -249,11 +276,13 @@ def research(now, discovery, cache, follow):
         hints = set(r["hints"])
         for page in r["pages"]:
             hints.update(page["hints"])
-        r["missing"] = sorted({"mainland","account","quota","recurring"} - hints)
+        required_signals = {"mainland", "account", "quota", "recurring"} if is_domestic_provider_url(r["url"]) else {"account", "quota", "recurring"}
+        r["missing"] = sorted(required_signals - hints)
         if "restriction" in hints and not r["error"]:
             r["reason"] = "待核：官方资料包含限制，需确认适用范围"
         elif not r["error"] and r["hints"]:
-            r["reason"] = "待核：" + ("缺少 " + "、".join(r["missing"]) if r["missing"] else "需确认所有条款属于同一免费档")
+            caveat = "（含投递或品牌尾标短板，通过后须作为使用限制披露）" if "deliverability" in hints else ""
+            r["reason"] = "待核：" + ("缺少 " + "、".join(r["missing"]) if r["missing"] else "已满足基础信号，需固定三份同源官方条款" + caveat)
     for lead in discovery["candidates"]:
         lead["researchIds"] = []
         for item in discovery["probes"]:

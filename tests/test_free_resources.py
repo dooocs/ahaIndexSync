@@ -39,8 +39,10 @@ class FreeResources(unittest.TestCase):
 
     def test_withdrawn_terms_do_not_survive(self):
         p = PLANS[0]
-        for tag in ("仅限海外", "免费额度已取消", "中国大陆用户不可注册", "仅限试用", "强制自动续费"):
-            current, checks = collect(self.now, {**self.docs, p.terms.url: self.docs[p.terms.url]+tag}.get)
+        for tag in ("仅限海外", "免费额度已取消", "中国大陆用户不可注册", "仅限试用", "强制自动续费",
+                    "Not available in Mainland China", "Excluding China", "US residents only",
+                    "Work email required", "Free trial only"):
+            current, checks = collect(self.now, {**self.docs, p.terms.url: self.docs[p.terms.url]+compact(tag)}.get)
             out = merge(current, checks, self.first, self.now)
             self.assertNotIn(p.id, [o["id"] for o in out["offers"]])
 

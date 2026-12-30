@@ -44,22 +44,25 @@ function fixture(t, live = true) {
 test('24 hours match active core verification and site maintenance schedules', async t => {
   const { env, posts, db } = fixture(t)
   const hourly = Array.from({length: 24}, (_, i) => i)
+  const feed = [1, 4, 13, 21]
   const times = {}
   const at = (file, hours, minutes) => {
     times[file] = hours.flatMap(h => minutes.map(m => h * 60 + m))
   }
   at('daily_sources.yml', [16], [40])
   at('deal_sources.yml', [23], [17])
+  at('feed_collect.yml', feed, [30])
   at('free-resources.yml', [1], [16])
+  at('daily.yml', [18], [0])
   at('daily-lifecycle.yml', [10], [35])
-  at('track-radar.yml', [18], [15])
   at('verify-daily-deals.yml', [0, 11], [27])
+  at('feed-deploy.yml', feed, [50])
   at('google-login-keys.yml', hourly, [13, 43])
   at('https-expiry.yml', [3, 15], [47])
   at('people-avatars.yml', [21], [30])
   at('renew-https.yml', [2], [17])
   for (let minute = 0; minute < 1440; minute++) await trigger(env, day + minute * 60000)
-  assert.equal(posts.length, 59)
+  assert.equal(posts.length, 67)
   for (const [file, expected] of Object.entries(times)) {
     const runs = db.prepare("SELECT slot FROM dispatches WHERE file=? AND state='accepted' AND run_id IS NOT NULL ORDER BY slot").all(file)
     assert.deepEqual(runs.map(r => (r.slot - day / 1000) / 60), expected)
@@ -67,8 +70,9 @@ test('24 hours match active core verification and site maintenance schedules', a
   const expectedInputs = {
     'daily_sources.yml': { write: true },
     'deal_sources.yml': { write_supabase: true },
+    'feed_collect.yml': { write_supabase: true, include_disabled: false },
+    'daily.yml': { scheduled: true },
     'daily-lifecycle.yml': { scheduled: true },
-    'track-radar.yml': { scheduled: true, write_supabase: true },
     'verify-daily-deals.yml': { publish: true },
     'https-expiry.yml': { drill: false },
     'renew-https.yml': { mode: 'auto' },
@@ -141,4 +145,49 @@ test('redirects do not forward the credential or register success', async t => {
   await assert.rejects(trigger(env, verifySlot))
   assert.equal(fetch.mock.calls[0].arguments[1].redirect, 'manual')
   assert.equal(db.prepare('SELECT state FROM dispatches').get().state, 'rejected')
+})
+
+test('shutdowns schedules stay paused until enabled in D1, then dispatch on Beijing schedule', async t => {
+  const { db, env, posts } = fixture(t)
+  db.exec("INSERT INTO enabled VALUES ('shutdowns', 0)")
+  for (let minute = 0; minute < 1440; minute++) await trigger(env, day + minute * 60000)
+  assert.equal(posts.length, 70)
+  const collectRuns = db.prepare("SELECT slot FROM dispatches WHERE file='shutdown_sources.yml' AND state='accepted' ORDER BY slot").all()
+  const verifyRuns = db.prepare("SELECT slot FROM dispatches WHERE file='verify-daily-shutdowns.yml' AND state='accepted' ORDER BY slot").all()
+  assert.deepEqual(collectRuns.map(r => (r.slot - day / 1000) / 60), [23 * 60 + 37])
+  assert.deepEqual(verifyRuns.map(r => (r.slot - day / 1000) / 60), [47, 11 * 60 + 47])
+  const shutdownPosts = posts.filter(p => p.file.includes('shutdown'))
+  assert.deepEqual(shutdownPosts.map(p => ({ repo: p.repo, file: p.file, inputs: p.inputs })), [
+    { repo: 'ahaIndexSync', file: 'verify-daily-shutdowns.yml', inputs: {} },
+    { repo: 'ahaIndexSync', file: 'verify-daily-shutdowns.yml', inputs: {} },
+    { repo: 'octopus', file: 'shutdown_sources.yml', inputs: { write_supabase: true } },
+  ])
+})
+
+test('weekly-people workflow dispatches on Sunday 22:25 UTC (Monday 06:25 Beijing) only', async t => {
+  const { env, posts } = fixture(t)
+  const sundaySlot = Date.parse('2026-12-20T22:25Z')
+  Date.now.mock.mockImplementation(() => sundaySlot)
+  await trigger(env, sundaySlot)
+  assert.deepEqual(posts, [
+    { repo: 'ahaIndexSync', file: 'weekly-people.yml', inputs: { publish: true } },
+  ])
+
+  const mondaySlot = Date.parse('2026-12-21T22:25Z')
+  Date.now.mock.mockImplementation(() => mondaySlot)
+  await trigger(env, mondaySlot)
+  assert.equal(posts.length, 1)
+})
+
+test('track-radar schedule stays paused until enabled in D1, then dispatches at 02:15 Beijing', async t => {
+  const { db, env, posts } = fixture(t)
+  db.exec("INSERT INTO enabled VALUES ('track-radar', 0)")
+  for (let minute = 0; minute < 1440; minute++) await trigger(env, day + minute * 60000)
+  assert.equal(posts.length, 68)
+  const radarRuns = db.prepare("SELECT slot FROM dispatches WHERE file='track-radar.yml' AND state='accepted' ORDER BY slot").all()
+  assert.deepEqual(radarRuns.map(r => (r.slot - day / 1000) / 60), [18 * 60 + 15])
+  const radarPosts = posts.filter(p => p.file === 'track-radar.yml')
+  assert.deepEqual(radarPosts, [
+    { repo: 'ahaIndexSync', file: 'track-radar.yml', inputs: { scheduled: true, write_supabase: true } },
+  ])
 })

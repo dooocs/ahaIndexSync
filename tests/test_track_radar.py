@@ -49,6 +49,7 @@ class TrackRadarPipelineTests(unittest.TestCase):
     def test_exclude_deals_and_fitness_channels_by_default(self):
         self.assertFalse(should_include_observation({"sub_source_type": "deals_smzdm"}))
         self.assertFalse(should_include_observation({"sub_source_type": "fitness_photos"}))
+        self.assertFalse(should_include_observation({"sub_source_type": "shutdowns_killedbygoogle"}))
         self.assertTrue(should_include_observation({"sub_source_type": "product_hunt"}))
         self.assertTrue(should_include_observation({"sub_source_type": "v2ex_create"}))
 

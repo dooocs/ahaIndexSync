@@ -31,7 +31,7 @@ TOP = {
     'oci':('云主机','核对绑卡、区域和库存'), 'render':('应用托管','核对休眠和流量规则'),
     'feishu':('团队协作','核对人数与容量限制'), 'gitee':('代码托管','区分个人版和企业版'),
     'supa':('后端服务','核对项目数和暂停规则'), 'linear':('项目管理','核对成员和任务上限'),
-    'upt':('网站监控','核对监控频率和数量'), 'ali-agent':('智能体','核对免费范围与计费'),
+    'upt':('网站监控','核对监控频率和数量'), 'ali-agent':('运维智能体','核对云管范围与计费'),
 }
 USES = [
     (r'email|mail |smtp|inbox|newsletter','邮件服务'),(r'weather|climate','天气数据'),
@@ -134,7 +134,8 @@ def free_candidates(discovery, catalog, now):
     seen={norm(o['name']) for o in catalog['offers']}
     probes={p['id']:p for p in discovery['probes']}
     until=int((now+timedelta(days=3)).timestamp()*1000)
-    aliases={'tavilyai':'tavily','rendercom':'render','ipinfo':'ipinfolite','workers':'cloudflareworkers','onesignalcom':'onesignal'}
+    aliases={'tavilyai':'tavily','rendercom':'render','ipinfo':'ipinfolite','workers':'cloudflareworkers',
+             'workersai':'cloudflareworkersai','groq':'groqcloud','onesignalcom':'onesignal'}
     rows=[]
 
     def add(name, group, use, domain, url, source, text, check, rank):
