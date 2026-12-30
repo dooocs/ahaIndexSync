@@ -111,10 +111,33 @@ def _attach_enrichment(row: dict, enrichment_map: dict[str, dict[str, dict]] | N
             "community_summary": digest.get("community_summary") or "",
             "reply_highlights": digest.get("reply_highlights") or [],
         }
+    novelty = enrich.get("novelty")
+    if isinstance(novelty, dict) and novelty.get("is_verified_new_thing"):
+        enrichment["novelty"] = {
+            "is_verified_new_thing": True,
+            "is_daily_new_thing": bool(novelty.get("is_daily_new_thing")),
+            "novelty_kind": novelty.get("novelty_kind"),
+            "kind_label": novelty.get("kind_label"),
+            "term": novelty.get("term"),
+            "one_liner": novelty.get("one_liner"),
+            "why_new": novelty.get("why_new"),
+            "worthiness_score": novelty.get("worthiness_score"),
+            "novelty_score": novelty.get("novelty_score"),
+            "search_query": novelty.get("search_query"),
+            "scarcity_level": novelty.get("scarcity_level"),
+            "footprint_label": novelty.get("footprint_label"),
+            "prior_external_hits": novelty.get("prior_external_hits"),
+            "launch_echo_hits": novelty.get("launch_echo_hits"),
+            "total_raw_hits": novelty.get("total_raw_hits"),
+            "repo_age_days": novelty.get("repo_age_days"),
+            "repo_created_at": novelty.get("repo_created_at"),
+        }
     if enrichment:
         if not isinstance(row.get("extra"), dict):
             row["extra"] = {}
         row["extra"]["enrichment"] = enrichment
+        if isinstance(enrichment.get("novelty"), dict) and enrichment["novelty"].get("is_daily_new_thing"):
+            row["extra"]["daily_new_thing"] = True
 
 
 def _fetch_enrichment_map(sb: Client, item_ids: list[str], today: str, suffix: str = "") -> dict[str, dict[str, dict]]:
@@ -149,6 +172,14 @@ def _format_enrichment_hint(
 ) -> list[str]:
     """把 enrichment 拼成几行 hint。没有就返回空列表。"""
     lines: list[str] = []
+
+    novelty = enrich_by_type.get("novelty")
+    if isinstance(novelty, dict) and novelty.get("is_verified_new_thing"):
+        term = novelty.get("term") or ""
+        kind_lbl = novelty.get("kind_label") or "新物种"
+        fp_lbl = novelty.get("footprint_label") or "全网近零检索"
+        one_liner = novelty.get("one_liner") or ""
+        lines.append(f"新物种核验:[{kind_lbl}] {term}（{fp_lbl}）— {one_liner}")
 
     comments = enrich_by_type.get("comments")
     if comments:
@@ -1031,6 +1062,56 @@ def run_rank(
                 protected_ids.add(item["item_id"])
             staged_rows.append((sort_score, group_cfg.sort_order, within_idx, row))
 
+    # Pin verified 今日新东西 winner: guarantee inclusion & protect from tag-slot replacement
+    from stages.novelty_rules import is_daily_new_thing_row, pin_daily_new_thing_first
+
+    novelty_winner = next(
+        (
+            it
+            for it in data
+            if (
+                ((enrichment_map.get(it["item_id"]) or {}).get("novelty") or {}).get("is_daily_new_thing") is True
+                or is_daily_new_thing_row(it)
+            )
+        ),
+        None,
+    )
+    if novelty_winner is not None:
+        winner_pid = novelty_winner["item_id"]
+        protected_ids.add(winner_pid)
+        staged_pids = {entry[3]["processed_item_id"] for entry in staged_rows}
+        if winner_pid not in staged_pids:
+            nov_meta = (enrichment_map.get(winner_pid) or {}).get("novelty") or {}
+            winner_score = score_lookup.get(winner_pid)
+            if winner_score is None:
+                winner_score = float(
+                    nov_meta.get("novelty_score")
+                    or (float(novelty_winner.get("aha_index") or 0.82) * 100.0)
+                )
+                score_lookup[winner_pid] = winner_score
+            winner_row = _build_display_row(novelty_winner, 1, today)
+            winner_row["aha_index"] = round(max(0.0, min(1.0, float(winner_score) / 100.0)), 2)
+            _attach_enrichment(winner_row, enrichment_map)
+            if not isinstance(winner_row.get("extra"), dict):
+                winner_row["extra"] = {}
+            winner_row["extra"]["daily_new_thing"] = True
+            staged_rows.insert(0, (float(winner_score), -1, 0, winner_row))
+            if any(pid == winner_pid for pid, _ in audit_updates):
+                audit_updates = [
+                    (pid, {**upd, "rank_action": "selected"} if pid == winner_pid else upd)
+                    for pid, upd in audit_updates
+                ]
+            else:
+                audit_updates.append((
+                    winner_pid,
+                    {
+                        "rank_group": "今日新东西",
+                        "rank_action": "selected",
+                        "rank_score": float(winner_score),
+                        "rank_detail": {"comment": "今日新东西首条置顶"},
+                    },
+                ))
+
     # Fallback safety: if every non-mandatory candidate fell below rank_min_ai_score,
     # retain the highest-scoring regular record so an edition never publishes empty.
     if not staged_rows and all_records:
@@ -1078,9 +1159,10 @@ def run_rank(
         display_rows = [r for r in display_rows if _is_valid_display_row(r)]
         skipped = before - len(display_rows)
         if skipped:
-            for idx, row in enumerate(display_rows, start=1):
-                row["rank"] = idx
             print(f"  🛡️ 防御性过滤：跳过 {skipped}/{before} 条违反约束的 row")
+        display_rows = pin_daily_new_thing_first(display_rows)
+        if display_rows and is_daily_new_thing_row(display_rows[0]):
+            print(f"  🌟 今日新东西置顶 Rank 1: {display_rows[0].get('processed_title')}")
 
     if display_rows:
         # Delete previous edition rows only after scoring & validation succeeded.

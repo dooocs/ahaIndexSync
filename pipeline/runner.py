@@ -108,6 +108,20 @@ def run_pipeline(
         except Exception as e:
             print(f"⚠️ Enrich 阶段整体异常（降级为无 enrichment）: {e}")
 
+        # Stage 3c: Novelty Spotlight (今日新东西：新词/新产品/新仓库搜索空白度核验与首条提名人选)
+        print(f"\n{'─' * 40}")
+        print("🌟 Stage 3c: Novelty Spotlight (今日新东西)")
+        print(f"{'─' * 40}")
+        try:
+            from stages.novelty_spotlight import run_novelty_spotlight
+            novelty_stats = run_novelty_spotlight(
+                sb, config, candidates, table_suffix, snapshot_date=snapshot_date_str,
+            )
+            stats["novelty_verified"] = novelty_stats.get("verified", 0)
+            stats["daily_new_thing"] = novelty_stats.get("winner_term")
+        except Exception as e:
+            print(f"⚠️ Novelty Spotlight 阶段异常（降级为常规头版排序）: {e}")
+
         # Stage 4: Rank
         print(f"\n{'─' * 40}")
         print("🏆 Stage 4: Rank")
@@ -139,6 +153,7 @@ def run_pipeline(
     print(f"✨ Pipeline 完成 | {total_cost:.1f}s | handed_off={stats['handed_off']} "
           f"processed={stats['processed']} "
           f"coarse={stats['coarse_survived']} enriched={stats['enriched']} "
+          f"novelty={stats.get('novelty_verified', 0)}({stats.get('daily_new_thing') or '-'}) "
           f"ranked={stats['ranked']} archived={stats['archived']} "
           f"errors={stats['errors']}")
     print(f"{'═' * 60}\n")

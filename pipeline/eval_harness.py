@@ -346,6 +346,84 @@ def evaluate_case(case: dict) -> tuple[bool, str]:
                 return False, f"expected {sub!r} to be stripped from overview ({sanitized['overview']!r})"
         return True, f"fidelity={sanitized['source_fidelity']}, points={len(sanitized['key_points'])}"
 
+    if cat == "novelty_detection":
+        from stages.novelty_rules import (
+            check_novelty_eligibility,
+            classify_search_footprint,
+            evaluate_repo_freshness,
+            extract_novelty_candidate_heuristic,
+            sanitize_novelty_assessment,
+        )
+
+        item = inp["item"]
+        ref_date = inp["reference_date"]
+        elig_ok, elig_reason = check_novelty_eligibility(
+            item,
+            reference_date=ref_date,
+            max_repo_age_days=int(inp.get("max_repo_age_days", 14)),
+        )
+        if "eligible" in exp and elig_ok != exp["eligible"]:
+            return False, f"expected eligible={exp['eligible']}, got {elig_ok} ({elig_reason})"
+        if not elig_ok:
+            prefix = exp.get("reason_prefix")
+            if prefix and not elig_reason.startswith(prefix):
+                return False, f"expected reason starting with {prefix!r}, got {elig_reason!r}"
+            return True, f"eligible=False, reason={elig_reason}"
+
+        cand = inp.get("candidate") or extract_novelty_candidate_heuristic(item)
+        if exp.get("candidate_is_none"):
+            return (cand is None, f"cand={cand!r}")
+        if cand is None:
+            return False, "expected extracted candidate, got None"
+        if "expected_term" in exp and cand["term"] != exp["expected_term"]:
+            return False, f"expected term={exp['expected_term']!r}, got {cand['term']!r}"
+
+        repo_age_days = None
+        repo_created_iso = None
+        if "repo_meta" in inp:
+            repo_ok, repo_reason, repo_age_days, repo_created_iso = evaluate_repo_freshness(
+                inp["repo_meta"],
+                reference_date=ref_date,
+                max_repo_age_days=int(inp.get("max_repo_age_days", 14)),
+            )
+            if "repo_fresh" in exp and repo_ok != exp["repo_fresh"]:
+                return False, f"expected repo_fresh={exp['repo_fresh']}, got {repo_ok} ({repo_reason})"
+            if not repo_ok:
+                return True, f"repo_fresh=False, reason={repo_reason}"
+
+        fp = classify_search_footprint(
+            term=cand["term"],
+            search_query=cand["search_query"],
+            results=inp.get("search_results", []),
+            item_url=str(item.get("original_url") or ""),
+            reference_date=ref_date,
+            repo_full_name=cand.get("repo_full_name", ""),
+            product_homepage=str((item.get("extra") or {}).get("website") or ""),
+            max_prior_external_hits=int(inp.get("max_prior_external_hits", 2)),
+        )
+        if fp["passed"] != exp["footprint_passed"]:
+            return False, f"expected footprint_passed={exp['footprint_passed']}, got {fp['passed']} ({fp})"
+        if "scarcity_level" in exp and fp["scarcity_level"] != exp["scarcity_level"]:
+            return False, f"expected scarcity_level={exp['scarcity_level']!r}, got {fp['scarcity_level']!r}"
+        if "prior_external_hits" in exp and fp["prior_external_hits"] != exp["prior_external_hits"]:
+            return False, f"expected prior_external_hits={exp['prior_external_hits']}, got {fp['prior_external_hits']}"
+
+        if "raw_ai" in inp:
+            assessed = sanitize_novelty_assessment(
+                inp["raw_ai"],
+                footprint=fp,
+                fallback_term=cand["term"],
+                fallback_kind=cand["novelty_kind"],
+                aha_index=float(item.get("aha_index") or 0.8),
+                repo_age_days=repo_age_days,
+                repo_created_at=repo_created_iso,
+            )
+            if (assessed is not None) != exp["verified"]:
+                return False, f"expected verified={exp['verified']}, got {assessed is not None} ({assessed})"
+            if assessed and "novelty_kind" in exp and assessed["novelty_kind"] != exp["novelty_kind"]:
+                return False, f"expected novelty_kind={exp['novelty_kind']!r}, got {assessed['novelty_kind']!r}"
+        return True, f"term={cand['term']}, scarcity={fp['scarcity_level']}, prior_hits={fp['prior_external_hits']}"
+
     raise ValueError(f"Unknown eval category: {cat!r}")
 
 
