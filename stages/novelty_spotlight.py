@@ -8,6 +8,7 @@ import os
 import time
 from typing import Any, Callable
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from enrichers._utils import clean_body_for_llm, split_body_and_comments
@@ -57,8 +58,14 @@ def _parse_dict(val: Any) -> dict[str, Any]:
     return {}
 
 
+_TAVILY_QUOTA_TRIPPED = False
+
+
 def tavily_search(query: str, max_results: int = 8, *, api_key: str | None = None, timeout: float = 12.0) -> list[dict[str, Any]] | None:
-    """Query Tavily Search API. Returns None if no API key or request error (never fakes 0 hits on network failure)."""
+    """Query Tavily Search API. Trips circuit breaker on HTTP 429/432 quota exhaustion and returns None on errors."""
+    global _TAVILY_QUOTA_TRIPPED
+    if _TAVILY_QUOTA_TRIPPED and api_key is None:
+        return None
     key = (api_key if api_key is not None else os.getenv("TAVILY_API_KEY", "")).strip()
     if not key:
         return None
@@ -84,9 +91,121 @@ def tavily_search(query: str, max_results: int = 8, *, api_key: str | None = Non
             body = json.loads(resp.read().decode("utf-8", errors="replace"))
             results = body.get("results")
             return results if isinstance(results, list) else None
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 402, 429, 432, 433) and api_key is None:
+            if not _TAVILY_QUOTA_TRIPPED:
+                _TAVILY_QUOTA_TRIPPED = True
+                print(
+                    f"  ⚠️ [novelty] Tavily 配额受限 (HTTP {exc.code})，自动熔断并切换至公开技术索引 (HN Algolia + GitHub Search) 反查"
+                )
+            return None
+        print(f"  ⚠️ [novelty] Tavily 搜索失败 query={query!r}: HTTPError {exc.code}")
+        return None
     except Exception as exc:
         print(f"  ⚠️ [novelty] Tavily 搜索失败 query={query!r}: {type(exc).__name__}: {exc}")
         return None
+
+
+def public_tech_footprint_search(
+    query: str,
+    max_results: int = 8,
+    *,
+    github_token: str | None = None,
+    timeout: float = 10.0,
+) -> list[dict[str, Any]] | None:
+    """
+    Zero-key / quota-resilient historical footprint probe combining HackerNews Algolia (18+ yrs of tech discussions)
+    and GitHub Repository Search (with exact created_at timestamps). Returns None ONLY if both endpoints fail.
+    """
+    clean_q = query.strip()
+    if not clean_q:
+        return []
+
+    combined: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    ok_sources = 0
+
+    # 1. HackerNews Algolia Search API (stories + Show HN + technical posts)
+    hn_params = urllib.parse.urlencode({"query": clean_q, "hitsPerPage": max(4, max_results)})
+    hn_req = urllib.request.Request(
+        f"https://hn.algolia.com/api/v1/search?{hn_params}",
+        headers={"Accept": "application/json", "User-Agent": "ahaIndexSync-novelty-detector/1.0"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(hn_req, timeout=timeout) as resp:
+            if resp.status == 200:
+                ok_sources += 1
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                for hit in body.get("hits") or []:
+                    if not isinstance(hit, dict):
+                        continue
+                    oid = str(hit.get("objectID") or "").strip()
+                    hit_url = str(hit.get("url") or (f"https://news.ycombinator.com/item?id={oid}" if oid else "")).strip()
+                    if not hit_url or hit_url in seen_urls:
+                        continue
+                    seen_urls.add(hit_url)
+                    combined.append({
+                        "title": str(hit.get("title") or hit.get("story_title") or ""),
+                        "url": hit_url,
+                        "published_date": hit.get("created_at"),
+                        "content": str(hit.get("story_text") or hit.get("comment_text") or hit.get("title") or ""),
+                    })
+    except Exception:
+        pass
+
+    # 2. GitHub Repository Search API (exact created_at timestamps for repos & tools)
+    tok = (
+        github_token
+        if github_token is not None
+        else (os.getenv("GH_MODELS_TOKEN") or os.getenv("GITHUB_TOKEN") or "")
+    ).strip()
+    gh_headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ahaIndexSync-novelty-detector/1.0",
+    }
+    if tok:
+        gh_headers["Authorization"] = f"Bearer {tok}"
+    gh_params = urllib.parse.urlencode({"q": clean_q, "per_page": min(10, max(4, max_results))})
+    gh_req = urllib.request.Request(
+        f"https://api.github.com/search/repositories?{gh_params}",
+        headers=gh_headers,
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(gh_req, timeout=timeout) as resp:
+            if resp.status == 200:
+                ok_sources += 1
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                for repo in body.get("items") or []:
+                    if not isinstance(repo, dict):
+                        continue
+                    html_url = str(repo.get("html_url") or "").strip()
+                    if not html_url or html_url in seen_urls:
+                        continue
+                    seen_urls.add(html_url)
+                    full_name = str(repo.get("full_name") or "")
+                    desc = str(repo.get("description") or "")
+                    combined.append({
+                        "title": full_name,
+                        "url": html_url,
+                        "published_date": repo.get("created_at"),
+                        "content": f"{full_name} {desc}".strip(),
+                    })
+    except Exception:
+        pass
+
+    if ok_sources == 0:
+        return None
+    return combined
+
+
+def hybrid_footprint_search(query: str, max_results: int = 8) -> list[dict[str, Any]] | None:
+    """Primary Tavily web search with automatic fallback to public HN Algolia + GitHub Repo Search on quota/outage."""
+    res = tavily_search(query, max_results=max_results)
+    if res is not None:
+        return res
+    return public_tech_footprint_search(query, max_results=max_results)
 
 
 def fetch_github_repo_meta(owner: str, repo: str, *, token: str | None = None, timeout: float = 10.0) -> dict[str, Any] | None:
@@ -324,9 +443,8 @@ def run_novelty_spotlight(
     max_workers = max(1, int(config.get_param("novelty_max_workers", 4)))
 
     api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-    has_tavily_key = bool(os.getenv("TAVILY_API_KEY", "").strip())
 
-    do_search: SearchFn = search_fn or (lambda q, n: tavily_search(q, n))
+    do_search: SearchFn = search_fn or (lambda q, n: hybrid_footprint_search(q, n))
     do_repo_meta: RepoMetaFn = repo_meta_fn or (lambda o, r: fetch_github_repo_meta(o, r))
     do_llm: LlmFn | None = llm_fn or (
         (lambda prompt, pcfg: _default_llm_call(prompt, pcfg, api_key)) if api_key else None
@@ -335,16 +453,6 @@ def run_novelty_spotlight(
     if do_llm is None:
         print("⏭️  [novelty] 未配置 LLM 密钥，跳过今日新东西核验")
         return {"skipped": True, "reason": "no_llm_key", "verified": 0, "winner_item_id": None}
-
-    if search_fn is None and not has_tavily_key:
-        # Check if any items carry pre-collected web_search from Octopus; if none, skip honestly
-        has_any_presearch = any(
-            isinstance(_parse_dict(it.get("extra")).get("web_search"), dict)
-            for it in candidates
-        )
-        if not has_any_presearch:
-            print("⏭️  [novelty] 未配置 TAVILY_API_KEY 且无预采集搜索上下文，跳过今日新东西核验")
-            return {"skipped": True, "reason": "no_search_key", "verified": 0, "winner_item_id": None}
 
     # Step 1: Deterministic eligibility + heuristic candidate extraction
     eligible_items: list[tuple[float, dict[str, Any], dict[str, str] | None]] = []
@@ -429,13 +537,19 @@ def run_novelty_spotlight(
                 return (repo_reason.split(":", 1)[0], None)
 
         results = do_search(cand["search_query"], 8)
+        pre_ws = _parse_dict(extra.get("web_search"))
+        pre_list = pre_ws.get("results") if isinstance(pre_ws.get("results"), list) else None
         if results is None:
-            # Fallback to pre-collected Octopus web_search ONLY if present; never fabricate empty results
-            pre_ws = _parse_dict(extra.get("web_search"))
-            if isinstance(pre_ws.get("results"), list):
-                results = pre_ws["results"]
+            if pre_list is not None:
+                results = pre_list
             else:
                 return ("search_unavailable", None)
+        elif pre_list:
+            existing_urls = {str(r.get("url") or "") for r in results if isinstance(r, dict)}
+            for pr in pre_list:
+                if isinstance(pr, dict) and str(pr.get("url") or "") not in existing_urls:
+                    results = [*results, pr]
+                    existing_urls.add(str(pr.get("url") or ""))
 
         footprint = classify_search_footprint(
             term=cand["term"],
