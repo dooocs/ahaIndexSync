@@ -41,3 +41,16 @@ v6 以在库且仍在官网文章站点地图中的详情页为范围。清单�
 ## 核验
 
 运行 `python -m unittest tests.test_daily_lifecycle tests.test_article_traffic`。SQL 集成用例仅可在一次性测试库执行，运行 tests/sql/daily_lifecycle.sql 前必须准备隔离的虚拟站主和五条指定测试数据，详见测试夹具。不得在生产执行测试 SQL。发布中断时优先按 ahaIndex2 的 docs/daily-release.md 核对事务和备份，确认前不得解除发布锁。
+
+## 将 Google 索引状态加入只读预演
+
+在本机用 `python -m pipeline.traffic_audit --preview --index-scope cohort.csv --csv result.csv`。
+此模式只读取数据，不写入日报审核、不改审批和发布清单。省略索引参数时原有预演保持不变。
+
+- 输入 CSV 为 UTF-8，表头为 `url,observed_on,status`。只选择 Search Console 明确列出的“已发现，尚未编入索引”（`DISCOVERED`）和“已抓取，尚未编入索引”（`CRAWLED`）网址。日期取报告的数据日，使用 YYYY-MM-DD。限定当前在库且在线的 www 文章规范网址，不允许重复、别名或其他属性。没有出现在“已编入索引”的示例列表不能作为排除证据。
+- 默认先运行已有的三路只读核验，再用同一个 webmasters.readonly 授权按清单调用 [URL Inspection API](https://developers.google.com/webmaster-tools/v1/urlInspection.index/inspect)。检查的是 Google 记录的索引版本。每个网址至少一笔请求，单次清单上限 2,000，另须考虑同一资源当天已用的[配额](https://developers.google.com/webmaster-tools/limits)。接口报错、清单不全、重复或日期不一致会停止计算。
+- `--review-json` 可传入当天已有的 v6 站主报告对象（含 run_day、rule、start、end、state、errors、items），跳过重新读取三路数据。`--inspections` 可使用同一上海自然日、完全覆盖该清单的 JSONL，每行采用 `pipeline.index_review.inspect_url` 返回结构。两者同时提供时预演完全离线。名单、报告和结果应保存在仓库外的私有目录。
+- 输出中 decision 保留三路判断，index_status 独立展示本次查询状态，index_decision 是本次交集判断。只有 v6 标准候选经本次查询仍为上述两种明确未收录状态之一，才保留候选资格。已收录、Google 不认识网址、抓取异常或规范页冲突均不产生新候选。人工保留、阅读信号、公开不足 28 天、无搜索记录和数据异常的原规则继续生效。
+- 两个时间点都未收录只证明两次观测的结果。没有按此推算连续未收录天数，也不以报告日期、日报日期或最后抓取时间代替首次公开证据。此处的判断不能直接用于批准或下线。
+
+运行 `python -m unittest tests.test_index_review tests.test_daily_lifecycle tests.test_article_traffic` 验证本模式。

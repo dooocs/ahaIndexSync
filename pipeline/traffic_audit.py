@@ -144,17 +144,33 @@ def inspect_review(context, now):
     return report
 
 
-def dry_run(csv_path=None):
+def dry_run(csv_path=None, *, index_scope=None, inspections=None, review_json=None):
     import requests
 
     now = datetime.now(SHANGHAI)
-    with requests.Session() as session:
-        context = read_context(session)
-    report = inspect_review(context, now)
+    require(index_scope or not (inspections or review_json), "index_scope_required")
+    if review_json is None:
+        with requests.Session() as session:
+            context = read_context(session)
+        report = inspect_review(context, now)
+    else:
+        report = json.loads(review_json.read_text(encoding="utf-8"))
+    rows = report["items"]
+    if index_scope:
+        from pipeline.index_review import preview_index
+
+        rows = preview_index(report, index_scope, inspections, now.date())
     print("Read-only preview", report["state"], report["start"], report["end"])
     if os.environ.get("GITHUB_ACTIONS") != "true":
-        print("Decisions", report["counts"])
-        print("By scope", report["counts_by_scope"])
+        if index_scope:
+            print("Index status", dict(Counter(row["index_status"] for row in rows)))
+            print("Index decisions", dict(Counter(row["index_decision"] for row in rows)))
+            print("By status and decision", dict(Counter(
+                (row["index_status"], row["index_decision"]) for row in rows
+            )))
+        else:
+            print("Decisions", report["counts"])
+            print("By scope", report["counts_by_scope"])
     if csv_path is not None:
         fields = (
             "id",
@@ -173,10 +189,12 @@ def dry_run(csv_path=None):
             "site_clicks",
             "original_clicks",
         )
+        if index_scope:
+            fields += ("url", "observed_on", "previous_status", "checked_at", "index_status", "index_decision")
         with csv_path.open("x", encoding="utf-8-sig", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
             writer.writeheader()
-            writer.writerows(report["items"])
+            writer.writerows(rows)
     require(not report["errors"], "review_quarantined")
 
 
@@ -186,10 +204,15 @@ if __name__ == "__main__":
     parser.add_argument(
         "--preview", action="store_true", help="Check the live inventory without saving a review."
     )
+    parser.add_argument("--index-scope", type=Path, help="CSV of excluded article URLs to recheck in preview.")
+    parser.add_argument("--inspections", type=Path, help="Use same-day local URL Inspection JSONL.")
+    parser.add_argument("--review-json", type=Path, help="Replay a same-day owner review without database access.")
     args = parser.parse_args()
+    if any((args.index_scope, args.inspections, args.review_json)) and not (args.preview and args.index_scope):
+        parser.error("Index review requires --preview and --index-scope.")
     try:
         if args.preview:
-            dry_run(args.csv)
+            dry_run(args.csv, index_scope=args.index_scope, inspections=args.inspections, review_json=args.review_json)
         else:
             audit(args.csv)
     except Exception as exc:  # noqa: BLE001 - avoid exposing any provider credentials in CI.
