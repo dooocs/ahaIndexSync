@@ -1,0 +1,39 @@
+name: Plan Daily Break
+
+on:
+  repository_dispatch:
+    types: [weekly-sources-ready]
+  schedule:
+    - cron: '45 3 * * 4-6' # Thu–Sat 11:45 Shanghai; recover after late collection
+  workflow_dispatch:
+    inputs:
+      start:
+        description: '七日期间的首日（YYYY-MM-DD）；留空为下周一'
+        required: false
+        type: string
+
+concurrency:
+  group: daily-break-planning
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Allocate seven editions
+        env:
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
+          START_DATE: ${{ inputs.start }}
+        run: |
+          [[ "$SUPABASE_URL" == 'https://spb-bp1i9c0v2h0d8a82.supabase.opentrust.net' ]]
+          args=()
+          if [[ -n "$START_DATE" ]]; then args+=(--start "$START_DATE"); fi
+          python -m pipeline.daily_break "${args[@]}"
