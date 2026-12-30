@@ -26,6 +26,7 @@ class GoldenEvalTests(unittest.TestCase):
                 "people_weekly_agent_pipeline",
                 "content_digest_reconstruction",
                 "track_classification",
+                "novelty_detection",
             },
         )
 
