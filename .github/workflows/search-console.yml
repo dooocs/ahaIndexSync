@@ -1,0 +1,47 @@
+name: Google Search Console page performance
+
+on:
+  schedule:
+    - cron: '35 10 * * *' # 18:35 Shanghai, after the Pacific reporting day closes
+  workflow_dispatch:
+    inputs:
+      end_date:
+        description: 'Last Pacific date (YYYY-MM-DD); blank uses yesterday'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: google-search-console-import
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt 'google-auth[requests]>=2,<3'
+      - name: Import page impressions and clicks
+        id: import_pages
+        env:
+          SUPABASE_URL: ${{ vars.CONSOLIDATED_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.CONSOLIDATED_SUPABASE_SERVICE_ROLE_KEY }}
+          GSC_SERVICE_ACCOUNT_JSON: ${{ secrets.GSC_SERVICE_ACCOUNT_JSON }}
+          GSC_SITE_URL: ${{ vars.GSC_SITE_URL || 'sc-domain:amazingindex.com' }}
+          END_DATE: ${{ inputs.end_date }}
+        run: |
+          args=()
+          if [[ -n "$END_DATE" ]]; then args+=(--end-date "$END_DATE"); fi
+          python -m pipeline.search_console "${args[@]}"
+      - name: Refresh affected daily editions
+        if: ${{ steps.import_pages.outputs.new_final == 'true' && github.ref_name == github.event.repository.default_branch }}
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY_OWNER/ahaIndex2/dispatches" -f event_type=build-deploy
