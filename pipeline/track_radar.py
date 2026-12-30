@@ -224,34 +224,93 @@ def write_results_to_supabase(
             }
         )
 
-    written_obs = 0
-    for start in range(0, len(obs_rows), batch_size):
-        chunk = obs_rows[start : start + batch_size]
-        sb.table("indie_track_observations").upsert(
-            chunk,
-            on_conflict="snapshot_date,sub_source_type,observation_id",
-        ).execute()
-        written_obs += len(chunk)
+    try:
+        written_obs = 0
+        for start in range(0, len(obs_rows), batch_size):
+            chunk = obs_rows[start : start + batch_size]
+            sb.table("indie_track_observations").upsert(
+                chunk,
+                on_conflict="snapshot_date,sub_source_type,observation_id",
+            ).execute()
+            written_obs += len(chunk)
 
-    totals = summary["totals"]
-    summary_row = {
-        "snapshot_date": snapshot_date,
-        "taxonomy_version": summary["taxonomy_version"],
-        "observed_count": totals["observed"],
-        "product_count": totals["product_items"],
-        "in_taxonomy_count": totals["in_taxonomy"],
-        "out_of_taxonomy_product_count": totals["out_of_taxonomy_products"],
-        "non_product_count": totals["non_product_items"],
-        "track_breakdown": summary["track_breakdown"],
-        "unmatched_topics": summary["unmatched_topics"],
-        "source_counts": summary["source_counts"],
-        "generated_at": summary["generated_at"],
-    }
-    sb.table("indie_track_daily_summaries").upsert(
-        summary_row,
-        on_conflict="snapshot_date",
-    ).execute()
-    return {"observations_written": written_obs, "summaries_written": 1}
+        totals = summary["totals"]
+        summary_row = {
+            "snapshot_date": snapshot_date,
+            "taxonomy_version": summary["taxonomy_version"],
+            "observed_count": totals["observed"],
+            "product_count": totals["product_items"],
+            "in_taxonomy_count": totals["in_taxonomy"],
+            "out_of_taxonomy_product_count": totals["out_of_taxonomy_products"],
+            "non_product_count": totals["non_product_items"],
+            "track_breakdown": summary["track_breakdown"],
+            "unmatched_topics": summary["unmatched_topics"],
+            "source_counts": summary["source_counts"],
+            "generated_at": summary["generated_at"],
+        }
+        sb.table("indie_track_daily_summaries").upsert(
+            summary_row,
+            on_conflict="snapshot_date",
+        ).execute()
+        return {"observations_written": written_obs, "summaries_written": 1}
+    except Exception as exc:
+        msg = str(exc)
+        if any(tok in msg for tok in ("PGRST205", "42P01", "Could not find the table", "does not exist")):
+            print(
+                "::notice title=track-radar-supabase::indie_track_* tables not created yet; "
+                "skipping Supabase table mirror (private repo & artifact persistence remain active)."
+            )
+            return {
+                "observations_written": 0,
+                "summaries_written": 0,
+                "skipped_reason": "supabase_table_pending_migration",
+            }
+        raise
+
+
+def build_markdown_summary(summary: dict[str, Any]) -> str:
+    t = summary["totals"]
+    lines = [
+        f"# Indie Track Radar · {summary['snapshot_date']}",
+        "",
+        f"- **总扫描条目**: `{t['observed']}`",
+        f"- **判定为产品/项目**: `{t['product_items']}`（非产品行业资讯 `{t['non_product_items']}`）",
+        f"- **命中 42 赛道**: `{t['in_taxonomy']}`（覆盖率 `{t['in_taxonomy_rate']:.1%}`）",
+        f"- **42 赛道外新兴/未归类产品**: `{t['out_of_taxonomy_products']}`",
+        "",
+        "## 当日热门扎堆赛道分布",
+        "",
+        "| 赛道 ID | 赛道名称 | 拥挤度分级 | 当日新品数 | 代表项目 |",
+        "| :--- | :--- | :--- | :---: | :--- |",
+    ]
+    if summary["track_breakdown"]:
+        for row in summary["track_breakdown"]:
+            samples = "、".join(
+                (s.get("product_name") or s.get("title") or "")[:32]
+                for s in row.get("samples", [])[:3]
+                if (s.get("product_name") or s.get("title"))
+            )
+            lines.append(
+                f"| `{row['track_id']}` | {row['name_zh']} | `{row['crowding_tier']}` | **{row['count']}** | {samples or '-'} |"
+            )
+    else:
+        lines.append("| - | 当日暂无命中赛道条目 | - | 0 | - |")
+
+    if summary.get("unmatched_product_samples"):
+        lines.extend(
+            [
+                "",
+                "## 42 赛道外新兴/长尾产品样本",
+                "",
+            ]
+        )
+        for u in summary["unmatched_product_samples"][:12]:
+            topic = u.get("unmatched_topic") or "未归类"
+            name = u.get("product_name") or u.get("title") or "Untitled"
+            lines.append(f"- **[{topic}]** {name} (`{u.get('sub_source_type')}`)")
+
+    lines.append("")
+    return "\n".join(lines)
 
 
 def run_track_radar(
@@ -259,6 +318,7 @@ def run_track_radar(
     snapshot_date: str | None = None,
     input_jsonl: str | None = None,
     output_path: str | None = None,
+    summary_md_path: str | None = None,
     write_supabase: bool = False,
     use_llm: bool = True,
     max_workers: int = 4,
@@ -326,6 +386,11 @@ def run_track_radar(
             encoding="utf-8",
         )
 
+    if summary_md_path:
+        md_out = Path(summary_md_path)
+        md_out.parent.mkdir(parents=True, exist_ok=True)
+        md_out.write_text(build_markdown_summary(summary), encoding="utf-8")
+
     return {"summary": summary, "items": classified}
 
 
@@ -334,6 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--date", default="", help="Snapshot date YYYY-MM-DD (default: today Asia/Shanghai).")
     parser.add_argument("--input", default="", help="Optional local JSONL file instead of reading Supabase.")
     parser.add_argument("--output", default="", help="Optional output JSON report path.")
+    parser.add_argument("--summary-md", default="", help="Optional output Markdown summary path.")
     parser.add_argument("--write-supabase", action="store_true", help="Persist results to indie_track_* tables.")
     parser.add_argument("--dry-run", action="store_true", help="Alias disabling Supabase writes.")
     parser.add_argument("--no-llm", action="store_true", help="Use deterministic keyword rules only.")
@@ -342,7 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--exclude-prefixes",
         default=",".join(DEFAULT_EXCLUDE_PREFIXES),
-        help="Comma-separated sub_source_type prefixes to skip (default: deals_,fitness_).",
+        help="Comma-separated sub_source_type prefixes to skip.",
     )
     return parser
 
@@ -351,12 +417,14 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     target_date = args.date.strip() or get_today_str()
     output_path = args.output.strip() or f"outputs/track_radar/{target_date}.json"
+    summary_md = args.summary_md.strip() or f"outputs/track_radar/{target_date}.summary.md"
     prefixes = tuple(p.strip().lower() for p in args.exclude_prefixes.split(",") if p.strip())
 
     result = run_track_radar(
         snapshot_date=target_date,
         input_jsonl=args.input.strip() or None,
         output_path=output_path,
+        summary_md_path=summary_md,
         write_supabase=args.write_supabase and not args.dry_run,
         use_llm=not args.no_llm,
         max_workers=max(1, args.workers),

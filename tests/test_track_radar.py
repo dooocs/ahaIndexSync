@@ -160,6 +160,53 @@ class TrackRadarPipelineTests(unittest.TestCase):
         self.assertEqual(summary["totals"]["in_taxonomy_rate"], 0.0)
         self.assertEqual(summary["track_breakdown"], [])
 
+    def test_missing_supabase_table_degrades_gracefully_and_emits_markdown(self):
+        from pipeline.track_radar import build_markdown_summary
+
+        class _MissingTableSupabase(_FakeSupabase):
+            def table(self, name):
+                class _ErrTable:
+                    def upsert(self, *_a, **_kw):
+                        return self
+
+                    def execute(self):
+                        raise RuntimeError("{'code': 'PGRST205', 'message': \"Could not find the table 'public.indie_track_observations'\"}")
+
+                return _ErrTable()
+
+        page = [
+            {
+                "id": "00000000000000000000000000000009",
+                "snapshot_date": "2026-12-30",
+                "sub_source_type": "product_hunt",
+                "source_type": "PRODUCT",
+                "item_type": "product",
+                "title": "QuickMemo — local-first markdown notes app",
+                "url": "https://quickmemo.example.com",
+                "content": "Fast note-taking app for developers.",
+            }
+        ]
+        sb = _MissingTableSupabase([page])
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = Path(tmp) / "report.json"
+            out_md = Path(tmp) / "summary.md"
+            res = run_track_radar(
+                snapshot_date="2026-12-30",
+                output_path=str(out_json),
+                summary_md_path=str(out_md),
+                write_supabase=True,
+                use_llm=False,
+                sb=sb,
+            )
+            self.assertEqual(
+                res["summary"]["supabase_write"]["skipped_reason"],
+                "supabase_table_pending_migration",
+            )
+            md_text = out_md.read_text(encoding="utf-8")
+            self.assertIn("Indie Track Radar · 2026-12-30", md_text)
+            self.assertIn("notes-pkm", md_text)
+            self.assertIn("QuickMemo", build_markdown_summary(res["summary"]))
+
 
 if __name__ == "__main__":
     unittest.main()
