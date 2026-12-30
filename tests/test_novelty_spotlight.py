@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import MagicMock
 
@@ -403,6 +404,71 @@ class NoveltySpotlightTests(unittest.TestCase):
         self.assertEqual(display_q.inserted[0]["processed_item_id"], "hidden-gem-repo")
         self.assertEqual(display_q.inserted[0]["rank"], 1)
         self.assertTrue(display_q.inserted[0]["extra"]["daily_new_thing"])
+
+    def test_hybrid_search_circuits_tavily_432_and_falls_back_to_public_indexes(self):
+        import io
+        import os
+        import urllib.error
+        import stages.novelty_spotlight as ns
+
+        ns._TAVILY_QUOTA_TRIPPED = False
+        calls = []
+
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self.status = 200
+                self._buf = json.dumps(payload).encode("utf-8")
+
+            def read(self):
+                return self._buf
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def _fake_urlopen(req, timeout=10):
+            url = req.full_url
+            calls.append(url)
+            if "api.tavily.com" in url:
+                raise urllib.error.HTTPError(url, 432, "Plan limit exceeded", {}, io.BytesIO(b""))
+            if "hn.algolia.com" in url:
+                return _FakeResp({
+                    "hits": [
+                        {
+                            "objectID": "101",
+                            "title": "Show HN: SpecKV-Mesh",
+                            "url": "https://research.acme.dev/speckv-mesh",
+                            "created_at": "2026-12-29T12:00:00Z",
+                        }
+                    ]
+                })
+            if "api.github.com/search/repositories" in url:
+                return _FakeResp({
+                    "items": [
+                        {
+                            "full_name": "acme/speckv-mesh",
+                            "html_url": "https://github.com/acme/speckv-mesh",
+                            "description": "Peer KV cache routing",
+                            "created_at": "2026-12-29T08:00:00Z",
+                        }
+                    ]
+                })
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with unittest.mock.patch.dict(os.environ, {"TAVILY_API_KEY": "tvly-test"}, clear=False):
+            with unittest.mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                r1 = ns.hybrid_footprint_search('"SpecKV-Mesh"', max_results=6)
+                r2 = ns.hybrid_footprint_search('"AnotherTerm"', max_results=6)
+
+        ns._TAVILY_QUOTA_TRIPPED = False
+        self.assertIsNotNone(r1)
+        self.assertEqual(len(r1), 2)
+        self.assertIsNotNone(r2)
+        # Tavily should only be called ONCE because HTTP 432 tripped the circuit breaker
+        tavily_calls = [u for u in calls if "api.tavily.com" in u]
+        self.assertEqual(len(tavily_calls), 1)
 
 
 if __name__ == "__main__":
