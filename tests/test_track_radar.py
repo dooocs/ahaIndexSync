@@ -50,6 +50,7 @@ class TrackRadarPipelineTests(unittest.TestCase):
         self.assertFalse(should_include_observation({"sub_source_type": "deals_smzdm"}))
         self.assertFalse(should_include_observation({"sub_source_type": "fitness_photos"}))
         self.assertFalse(should_include_observation({"sub_source_type": "shutdowns_killedbygoogle"}))
+        self.assertFalse(should_include_observation({"sub_source_type": "x_feed_accounts"}))
         self.assertTrue(should_include_observation({"sub_source_type": "product_hunt"}))
         self.assertTrue(should_include_observation({"sub_source_type": "v2ex_create"}))
 

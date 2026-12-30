@@ -24,7 +24,7 @@ from typing import Any
 from infra.time_utils import get_today_str
 from stages.track_classifier import classify_observations, load_taxonomy
 
-DEFAULT_EXCLUDE_PREFIXES = ("deals_", "fitness_", "shutdowns_")
+DEFAULT_EXCLUDE_PREFIXES = ("deals_", "fitness_", "shutdowns_", "x_feed_accounts")
 
 
 def should_include_observation(obs: dict[str, Any], exclude_prefixes: tuple[str, ...] = DEFAULT_EXCLUDE_PREFIXES) -> bool:
